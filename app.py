@@ -30,6 +30,7 @@ st.set_page_config(page_title=APP_TITLE, page_icon="✝️", layout="centered",
 
 MONTHS = ["Ιανουαρίου", "Φεβρουαρίου", "Μαρτίου", "Απριλίου", "Μαΐου", "Ιουνίου", "Ιουλίου",
           "Αυγούστου", "Σεπτεμβρίου", "Οκτωβρίου", "Νοεμβρίου", "Δεκεμβρίου"]
+MONTHS_SHORT = ["ΙΑΝ", "ΦΕΒ", "ΜΑΡ", "ΑΠΡ", "ΜΑΪ", "ΙΟΥΝ", "ΙΟΥΛ", "ΑΥΓ", "ΣΕΠ", "ΟΚΤ", "ΝΟΕ", "ΔΕΚ"]
 DAYS = ["Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο", "Κυριακή"]
 
 # Οι «πίνακες» της εφαρμογής και οι στήλες τους
@@ -61,6 +62,10 @@ ADMIN_PASSWORD = secret("ADMIN_PASSWORD", "admin2026")
 
 
 # ======================================================================= αποθήκευση
+import threading
+_LOCK = threading.RLock()
+
+
 class LocalStore:
     name = "τοπικό αρχείο"
 
@@ -71,7 +76,7 @@ class LocalStore:
         return {}
 
     def _save(self, data):
-        tmp = LOCAL_FILE + ".tmp"
+        tmp = LOCAL_FILE + "." + uuid.uuid4().hex[:6] + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, LOCAL_FILE)
@@ -80,14 +85,16 @@ class LocalStore:
         return self._load().get(table, [])
 
     def append(self, table, row):
-        d = self._load()
-        d.setdefault(table, []).append(row)
-        self._save(d)
+        with _LOCK:
+            d = self._load()
+            d.setdefault(table, []).append(row)
+            self._save(d)
 
     def replace(self, table, rows):
-        d = self._load()
-        d[table] = rows
-        self._save(d)
+        with _LOCK:
+            d = self._load()
+            d[table] = rows
+            self._save(d)
 
 
 class SheetStore:
@@ -200,6 +207,13 @@ def countdown(d):
     return "σε %d μέρες" % n
 
 
+def up_noacc(s):
+    s = str(s).upper()
+    for a, b in zip("ΆΈΉΊΌΎΏ", "ΑΕΗΙΟΥΩ"):
+        s = s.replace(a, b)
+    return s
+
+
 def yes(v):
     return str(v).strip().upper() in ("ΝΑΙ", "NAI", "YES", "TRUE", "1", "Ν")
 
@@ -281,25 +295,97 @@ def is_admin():
 
 
 # ======================================================================= εμφάνιση
+import base64
+import html as _html
+
+
+def H(x):
+    return _html.escape(str(x))
+
+
+def logo_html():
+    if os.path.exists(LOGO):
+        with open(LOGO, "rb") as f:
+            return '<img src="data:image/png;base64,%s">' % base64.b64encode(f.read()).decode()
+    return "<span>☦</span>"
+
+
 st.markdown("""
 <style>
-.block-container{padding-top:1.4rem;max-width:760px}
-.hero{background:linear-gradient(135deg,#1d4f91,#2f7dd1);border-radius:18px;padding:18px 20px;color:#fff;margin-bottom:14px}
-.hero h1{font-size:1.55rem;margin:0;color:#fff;line-height:1.2}
-.hero p{margin:.2rem 0 0;opacity:.9;font-size:1.05rem}
-.card{background:rgba(127,127,127,.08);border:1px solid rgba(127,127,127,.25);border-radius:14px;padding:14px 16px;margin:10px 0}
-.next{border:2px solid #f2b632;background:rgba(242,182,50,.08)}
-.badge{display:inline-block;background:#f2b632;color:#222;font-weight:700;border-radius:20px;padding:2px 10px;font-size:.85rem}
-.muted{opacity:.7;font-size:.9rem}
-.big{font-size:1.25rem;font-weight:700;margin:.3rem 0}
-.stTabs [data-baseweb="tab-list"]{gap:2px;flex-wrap:wrap}
-.stTabs [data-baseweb="tab"]{padding:6px 10px}
+@import url('https://fonts.googleapis.com/css2?family=Commissioner:wght@400;600;700;800&display=swap');
+html, body, [class*="css"], .stMarkdown, button, input, textarea {font-family:'Commissioner', -apple-system, 'Segoe UI', sans-serif !important}
+header[data-testid="stHeader"]{background:transparent;height:0}
+[data-testid="stToolbar"], #MainMenu, footer{visibility:hidden}
+.block-container{padding-top:1.2rem;padding-bottom:3rem;max-width:780px}
+/* επικεφαλίδα */
+.hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:16px;
+  background:radial-gradient(circle at 85% 20%,rgba(255,255,255,.18) 0,transparent 40%),
+             linear-gradient(135deg,#0f2f5c 0%,#1d4f91 55%,#2f7dd1 100%);
+  border-radius:22px;padding:22px 22px;color:#fff;margin-bottom:18px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.hero:after{content:"";position:absolute;right:-40px;bottom:-60px;width:220px;height:220px;border-radius:50%;
+  border:28px solid rgba(242,182,50,.18)}
+.hero .lg{flex:0 0 64px;height:64px;border-radius:50%;background:rgba(255,255,255,.12);border:2px solid rgba(255,255,255,.35);
+  display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:34px;z-index:1}
+.hero .lg img{width:100%;height:100%;object-fit:cover}
+.hero .tx{z-index:1}
+.hero h1{font-size:1.6rem;font-weight:800;margin:0;padding:0;color:#fff;line-height:1.15;letter-spacing:-.3px}
+.hero p{margin:.35rem 0 0;color:#f2c14e;font-weight:600;font-size:1.05rem}
+/* καρτέλες σαν «χάπια» (λειτουργεί σε παλιές και νέες εκδόσεις Streamlit) */
+.stTabs [role="tablist"]{gap:6px !important;flex-wrap:nowrap;overflow-x:auto;padding:2px 2px 6px !important;
+  border-bottom:none !important;box-shadow:none !important;scrollbar-width:none}
+.stTabs [role="tablist"]::-webkit-scrollbar{display:none}
+.stTabs [role="tablist"]::after, .stTabs [role="tablist"]::before{display:none !important}
+.stTabs [role="tab"]{background:#1b2230 !important;border:1px solid #2a3344 !important;border-radius:999px !important;
+  padding:6px 14px !important;height:auto !important;white-space:nowrap;margin:0 !important;box-shadow:none !important}
+.stTabs [role="tab"]::after, .stTabs [role="tab"]::before{display:none !important}
+.stTabs [role="tab"]:hover{border-color:#f2b632 !important}
+.stTabs [role="tab"][aria-selected="true"]{background:#f2b632 !important;border-color:#f2b632 !important}
+.stTabs [role="tab"][aria-selected="true"] p{color:#1a1a1a !important;font-weight:700 !important}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"]{display:none !important}
+/* κάρτες */
+.card{background:#171d28;border:1px solid #263042;border-radius:16px;padding:16px 18px;margin:12px 0;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.news{border-left:4px solid #2f7dd1}
+.news.pin{border-left-color:#f2b632}
+.news .t{font-weight:700;font-size:1.08rem}
+.news .d{color:#8b96a8;font-size:.85rem;margin-top:2px}
+.news .b{margin-top:8px;line-height:1.55}
+.next{display:flex;gap:16px;align-items:stretch;border:2px solid #f2b632;
+  background:linear-gradient(135deg,rgba(242,182,50,.12),rgba(242,182,50,.03))}
+.cal{flex:0 0 74px;border-radius:14px;background:#f2b632;color:#1a1a1a;text-align:center;display:flex;flex-direction:column;
+  justify-content:center;padding:6px 0;box-shadow:0 4px 12px rgba(242,182,50,.25)}
+.cal .m{font-size:.72rem;font-weight:800;letter-spacing:1px}
+.cal .n{font-size:2rem;font-weight:800;line-height:1}
+.cal .w{font-size:.72rem;font-weight:600}
+.next .info{flex:1;min-width:0}
+.badge{display:inline-block;background:rgba(242,182,50,.18);color:#f2c14e;font-weight:700;border-radius:999px;
+  padding:2px 10px;font-size:.78rem;letter-spacing:.5px}
+.big{font-size:1.3rem;font-weight:800;margin:.35rem 0 .25rem;line-height:1.2}
+.ln{color:#d6dbe3;margin:2px 0}
+.muted{color:#8b96a8;font-size:.92rem}
+.going{color:#9de0bd;font-weight:600;font-size:.9rem;margin:2px 0 8px}
+/* πρόγραμμα σαν χρονολόγιο */
+.tl{border-left:2px solid #2f7dd1;margin:8px 0 8px 8px;padding-left:18px}
+.tl .it{position:relative;margin:0 0 14px}
+.tl .it:before{content:"";position:absolute;left:-25px;top:5px;width:12px;height:12px;border-radius:50%;background:#f2b632;
+  box-shadow:0 0 0 3px #11141a}
+.tl .h{color:#f2c14e;font-weight:700;font-size:.9rem}
+/* επαφές */
+.ct{display:flex;align-items:center;gap:12px}
+.ct .av{flex:0 0 42px;height:42px;border-radius:50%;background:#1d4f91;display:flex;align-items:center;justify-content:center;font-weight:800}
+/* κουμπιά */
+.stButton button, .stDownloadButton button, .stLinkButton a{border-radius:12px !important;font-weight:600 !important;min-height:44px}
+.stButton button[kind="primary"], [data-testid="stBaseButton-primary"]{color:#1a1a1a !important;border:none !important}
+h2, h3{font-weight:800 !important;letter-spacing:-.3px}
+[data-testid="stExpander"]{border-radius:14px;border-color:#263042}
+.foot{text-align:center;color:#6c778a;font-size:.85rem;margin-top:32px}
+@media (max-width:640px){
+  .hero{padding:18px 16px}.hero h1{font-size:1.3rem}.hero .lg{flex-basis:52px;height:52px;font-size:28px}
+  .cal{flex-basis:62px}.cal .n{font-size:1.7rem}.big{font-size:1.15rem}
+}
 </style>""", unsafe_allow_html=True)
 
-c_logo, c_title = st.columns([1, 5]) if os.path.exists(LOGO) else (None, None)
-if c_logo:
-    c_logo.image(LOGO, use_container_width=True)
-st.markdown('<div class="hero"><h1>%s</h1><p>%s</p></div>' % (APP_TITLE, SLOGAN), unsafe_allow_html=True)
+st.markdown('<div class="hero"><div class="lg">%s</div><div class="tx"><h1>%s</h1><p>%s</p></div></div>'
+            % (logo_html(), APP_TITLE, SLOGAN), unsafe_allow_html=True)
 
 
 # ======================================================================= αρχικά δεδομένα (μόνο την 1η φορά)
@@ -331,7 +417,14 @@ def seed():
     add("members", code="123456", name="Δοκιμαστικό Μέλος", team="Α΄", active="ΝΑΙ")
 
 
-seed()
+@st.cache_resource
+def seed_once():
+    with _LOCK:
+        seed()
+    return True
+
+
+seed_once()
 if isinstance(STORE, LocalStore) and is_admin():
     st.warning("Τα δεδομένα αποθηκεύονται σε τοπικό αρχείο. Στο Streamlit Cloud σβήνονται σε κάθε επανεκκίνηση - "
                "σύνδεσε Google Sheet (δες ΟΔΗΓΙΕΣ).")
@@ -347,13 +440,14 @@ with tabs[0]:
     up = ev[ev["_d"].map(lambda d: d is not None and d >= today())].sort_values(["_d", "time"])
     if len(up):
         e = up.iloc[0]
-        st.markdown('<div class="card next"><span class="badge">ΕΠΟΜΕΝΗ ΔΡΑΣΗ · %s</span>'
-                    '<div class="big">%s</div><div>📅 %s%s</div>%s%s%s</div>' % (
-                        countdown(e["_d"]), e["title"], nice_date(e["_d"]),
-                        (" · 🕐 " + e["time"] + ("–" + e["end_time"] if e["end_time"] else "")) if e["time"] else "",
-                        ("<div>📍 " + e["place"] + "</div>") if e["place"] else "",
-                        ("<div>🎒 Να φέρεις: " + e["bring"] + "</div>") if e["bring"] else "",
-                        ("<div class='muted' style='margin-top:6px'>" + e["description"] + "</div>") if e["description"] else ""),
+        dd = e["_d"]
+        st.markdown('<div class="card next"><div class="cal"><div class="m">%s</div><div class="n">%d</div><div class="w">%s</div></div>'
+                    '<div class="info"><span class="badge">ΕΠΟΜΕΝΗ ΔΡΑΣΗ · %s</span><div class="big">%s</div>%s%s%s%s</div></div>' % (
+                        MONTHS_SHORT[dd.month - 1], dd.day, DAYS[dd.weekday()], up_noacc(countdown(dd)), H(e["title"]),
+                        ('<div class="ln">🕐 %s%s</div>' % (H(e["time"]), ("–" + H(e["end_time"])) if e["end_time"] else "")) if e["time"] else "",
+                        ('<div class="ln">📍 %s</div>' % H(e["place"])) if e["place"] else "",
+                        ('<div class="ln">🎒 Να φέρεις: %s</div>' % H(e["bring"])) if e["bring"] else "",
+                        ('<div class="muted" style="margin-top:6px">%s</div>' % H(e["description"])) if e["description"] else ""),
                     unsafe_allow_html=True)
         show_image(e["image"])
         rs = T("rsvps")
@@ -377,7 +471,9 @@ with tabs[0]:
                            use_container_width=True)
         if map_url(e):
             b3.link_button("🗺️ Χάρτης", map_url(e), use_container_width=True)
-        st.caption("👥 %d έχουν πει «θα έρθω»" % len(going))
+        st.markdown('<div class="going">👥 %s</div>' % (
+            "Γίνε ο πρώτος που λέει «θα έρθω»!" if not len(going) else
+            ("1 έχει πει «θα έρθω»" if len(going) == 1 else "%d έχουν πει «θα έρθω»" % len(going))), unsafe_allow_html=True)
         if not m:
             with st.expander("👤 Είσοδος μέλους (για «Θα έρθω», ψηφοφορία, φωτογραφίες)"):
                 login_box("home")
@@ -402,9 +498,9 @@ with tabs[0]:
     if not len(cur):
         st.caption("Καμία νέα ανακοίνωση.")
     for _, n in cur.iterrows():
-        st.markdown('<div class="card"><b>%s%s</b><div class="muted">%s</div><div style="margin-top:6px">%s</div></div>' % (
-            "📌 " if yes(n["pinned"]) else "", n["title"], nice_date(n["_d"]), n["body"].replace("\n", "<br>")),
-            unsafe_allow_html=True)
+        st.markdown('<div class="card news%s"><div class="t">%s%s</div><div class="d">%s</div><div class="b">%s</div></div>' % (
+            " pin" if yes(n["pinned"]) else "", "📌 " if yes(n["pinned"]) else "", H(n["title"]), nice_date(n["_d"]),
+            H(n["body"]).replace("\n", "<br>")), unsafe_allow_html=True)
         if n["image"]:
             with st.expander("🖼️ Φωτογραφία"):
                 show_image(n["image"])
@@ -432,8 +528,10 @@ with tabs[1]:
         for day in pr["day"].unique():
             if len(pr["day"].unique()) > 1:
                 st.markdown("**%s**" % day)
-            for _, r in pr[pr["day"] == day].sort_values("time").iterrows():
-                st.markdown("🕐 **%s** — %s%s" % (r["time"], r["activity"], (" _(%s)_" % r["note"]) if r["note"] else ""))
+            items = "".join('<div class="it"><div class="h">%s</div><div>%s</div>%s</div>' % (
+                H(r["time"]), H(r["activity"]), ('<div class="muted">%s</div>' % H(r["note"])) if r["note"] else "")
+                for _, r in pr[pr["day"] == day].sort_values("time").iterrows())
+            st.markdown('<div class="tl">%s</div>' % items, unsafe_allow_html=True)
     else:
         st.caption("Δεν έχει οριστεί πρόγραμμα.")
 
@@ -544,7 +642,8 @@ with tabs[7]:
     st.subheader("Χρήσιμα τηλέφωνα")
     for _, c in T("contacts").iterrows():
         cc1, cc2 = st.columns([3, 1])
-        cc1.markdown("**%s**  \n%s" % (c["name"], c["role"]))
+        cc1.markdown('<div class="ct"><div class="av">%s</div><div><b>%s</b><div class="muted">%s</div></div></div>' % (
+            H((c["name"].strip()[:1] or "?").upper()), H(c["name"]), H(c["role"])), unsafe_allow_html=True)
         ph = c["phone"].replace(" ", "")
         if ph:
             cc2.link_button("📞 " + c["phone"], "tel:" + ph, use_container_width=True)
@@ -682,3 +781,5 @@ with tabs[8]:
             if st.button("Αποθήκευση", type="primary"):
                 save_df(tb, edf)
                 st.success("Αποθηκεύτηκε.")
+
+st.markdown('<div class="foot">☦ %s · %s</div>' % (APP_TITLE, SLOGAN), unsafe_allow_html=True)
