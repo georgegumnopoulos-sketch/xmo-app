@@ -23,7 +23,23 @@ APP_TITLE = "ΧΜΟ Ι.Μ. Σιδηροκάστρου"
 SLOGAN = "Έλα όπως είσαι!"
 TZ = ZoneInfo("Europe/Athens")
 LOCAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
-LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+def _find_logo():
+    """Βρίσκει το σήμα ό,τι όνομα κι αν έχει (logo.png, Logo.PNG, logo (1).png, logo.jpg...),
+    στον ίδιο φάκελο με το app.py ή σε υποφάκελο images/static/assets."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    for folder in (base, os.path.join(base, "images"), os.path.join(base, "static"), os.path.join(base, "assets")):
+        try:
+            names = sorted(os.listdir(folder))
+        except Exception:
+            continue
+        for n in names:
+            low = n.lower()
+            if low.startswith("logo") and low.rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "webp"):
+                return os.path.join(folder, n)
+    return os.path.join(base, "logo.png")
+
+
+LOGO = _find_logo()
 
 st.set_page_config(page_title=APP_TITLE, page_icon=(LOGO if os.path.exists(LOGO) else "✝️"), layout="centered",
                    initial_sidebar_state="collapsed")
@@ -106,7 +122,7 @@ class SheetStore:
 
     def __init__(self):
         import gspread
-        gc = gspread.service_account_from_dict(dict(st.secrets["gcp_service_account"]))
+        gc = gspread.service_account_from_dict(gcp_credentials())
         self.sh = gc.open_by_key(st.secrets["SHEET_ID"])
         self._ws = {}
 
@@ -138,9 +154,18 @@ class SheetStore:
                  value_input_option="RAW")
 
 
+def gcp_credentials():
+    """Το κλειδί του Google: είτε ολόκληρο το JSON όπως είναι (GCP_JSON = '''...'''),
+    είτε σε μορφή [gcp_service_account]."""
+    raw = secret("GCP_JSON")
+    if raw:
+        return json.loads(str(raw).strip())
+    return dict(st.secrets["gcp_service_account"])
+
+
 @st.cache_resource
 def get_store():
-    if secret("SHEET_ID") and secret("gcp_service_account"):
+    if secret("SHEET_ID") and (secret("GCP_JSON") or secret("gcp_service_account")):
         try:
             return SheetStore()
         except Exception as e:  # noqa
@@ -330,7 +355,9 @@ def svg_uri(svg):
 def logo_html():
     if os.path.exists(LOGO):
         with open(LOGO, "rb") as f:
-            return '<img src="data:image/png;base64,%s">' % base64.b64encode(f.read()).decode()
+            ext = LOGO.lower().rsplit(".", 1)[-1]
+            mime = {"jpg": "jpeg", "jpeg": "jpeg", "webp": "webp"}.get(ext, "png")
+            return '<img src="data:image/%s;base64,%s">' % (mime, base64.b64encode(f.read()).decode())
     return '<img src="%s">' % svg_uri(LOGO_SVG)
 
 
