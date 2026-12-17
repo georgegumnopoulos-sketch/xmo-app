@@ -174,6 +174,125 @@ def gcp_credentials():
     return dict(st.secrets["gcp_service_account"])
 
 
+# ======================================================================= Google Drive (φωτογραφίες / βίντεο)
+# Οι φωτογραφίες μένουν ΙΔΙΩΤΙΚΕΣ στο Drive σου: ο φάκελος κοινοποιείται ΜΟΝΟ στο email της εφαρμογής
+# και η εφαρμογή τις δείχνει μόνο σε συνδεδεμένα μέλη.
+IMG_EXT = ("jpg", "jpeg", "png", "webp", "gif", "heic")
+VID_EXT = ("mp4", "mov", "m4v", "webm")
+MAX_VIDEO_MB = 60
+
+
+def has_google():
+    return bool(secret("GCP_JSON") or secret("gcp_service_account"))
+
+
+@st.cache_resource
+def drive_session():
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import AuthorizedSession
+    cr = service_account.Credentials.from_service_account_info(
+        gcp_credentials(), scopes=["https://www.googleapis.com/auth/drive.readonly"])
+    return AuthorizedSession(cr)
+
+
+def drive_id(link):
+    import re
+    m = re.search(r"/folders/([A-Za-z0-9_-]{10,})", link) or re.search(r"/d/([A-Za-z0-9_-]{10,})", link) \
+        or re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", link)
+    return m.group(1) if m else ""
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def drive_list(folder_id):
+    out, token = [], None
+    while True:
+        params = {"q": "'%s' in parents and trashed=false" % folder_id, "pageSize": 200,
+                  "fields": "nextPageToken,files(id,name,mimeType,size)", "orderBy": "name",
+                  "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"}
+        if token:
+            params["pageToken"] = token
+        r = drive_session().get("https://www.googleapis.com/drive/v3/files", params=params, timeout=30)
+        r.raise_for_status()
+        j = r.json()
+        out += j.get("files", [])
+        token = j.get("nextPageToken")
+        if not token:
+            return out
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def drive_meta(file_id):
+    r = drive_session().get("https://www.googleapis.com/drive/v3/files/" + file_id,
+                            params={"fields": "id,name,mimeType,size", "supportsAllDrives": "true"}, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+@st.cache_data(ttl=3600, max_entries=400, show_spinner=False)
+def drive_image(file_id):
+    """Κατεβάζει τη φωτογραφία και τη μικραίνει (για να φορτώνει γρήγορα στο κινητό)."""
+    import io
+    from PIL import Image, ImageOps
+    r = drive_session().get("https://www.googleapis.com/drive/v3/files/%s" % file_id,
+                            params={"alt": "media", "supportsAllDrives": "true"}, timeout=60)
+    r.raise_for_status()
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(r.content))).convert("RGB")
+        im.thumbnail((1400, 1400))
+        b = io.BytesIO()
+        im.save(b, format="JPEG", quality=82)
+        return b.getvalue()
+    except Exception:
+        return r.content
+
+
+@st.cache_data(ttl=3600, max_entries=8, show_spinner=False)
+def drive_video(file_id):
+    r = drive_session().get("https://www.googleapis.com/drive/v3/files/%s" % file_id,
+                            params={"alt": "media", "supportsAllDrives": "true"}, timeout=180)
+    r.raise_for_status()
+    return r.content
+
+
+def media_items(links):
+    """Από τα links ενός άλμπουμ φτιάχνει λίστα (είδος, πηγή, όνομα)."""
+    items, errs = [], []
+    for u in links:
+        low = u.lower()
+        try:
+            if "youtube.com" in low or "youtu.be" in low or "vimeo.com" in low:
+                items.append(("video_url", u, ""))
+            elif "drive.google.com" in low and "/folders/" in low:
+                for f in drive_list(drive_id(u)):
+                    ext = f["name"].lower().rsplit(".", 1)[-1]
+                    if f["mimeType"].startswith("image/") or ext in IMG_EXT:
+                        items.append(("drive_img", f["id"], f["name"]))
+                    elif f["mimeType"].startswith("video/") or ext in VID_EXT:
+                        items.append(("drive_vid", f["id"], f["name"] + "|" + str(f.get("size", "0"))))
+            elif "drive.google.com" in low or "docs.google.com" in low:
+                f = drive_meta(drive_id(u))
+                if f["mimeType"].startswith("video/"):
+                    items.append(("drive_vid", f["id"], f["name"] + "|" + str(f.get("size", "0"))))
+                else:
+                    items.append(("drive_img", f["id"], f["name"]))
+            elif low.startswith("http"):
+                ext = low.split("?")[0].rsplit(".", 1)[-1]
+                items.append(("video_url" if ext in VID_EXT else "img_url", u, ""))
+        except Exception as e:  # noqa
+            msg = str(e)
+            if "404" in msg or "403" in msg:
+                msg = "δεν έχει κοινοποιηθεί στο email της εφαρμογής"
+            errs.append("%s → %s" % (u[:60], msg[:120]))
+    return items, errs
+
+
+def sa_email():
+    try:
+        return gcp_credentials().get("client_email", "")
+    except Exception:
+        return ""
+
+
 @st.cache_resource
 def get_store():
     """Επιστρέφει (αποθήκευση, μήνυμα σφάλματος σύνδεσης)."""
@@ -934,20 +1053,50 @@ with tabs[5]:
 
 # ----------------------------------------------------------------- 🖼️ Φωτογραφίες
 with tabs[6]:
-    st.subheader("Φωτογραφίες")
+    st.subheader("Φωτογραφίες & βίντεο")
     if login_box("photos"):
         al = T("albums")
         al["_d"] = al["date"].map(pdate)
         if not len(al):
             st.caption("Δεν υπάρχουν άλμπουμ ακόμα.")
-        for _, a in al.sort_values("date", ascending=False).iterrows():
-            urls = [u.strip() for u in a["urls"].replace(",", "\n").split("\n") if u.strip()]
-            with st.expander("📁 %s · %s (%d)" % (a["title"], nice_date(a["_d"]), len(urls))):
-                cols = st.columns(3)
-                for i, u in enumerate(urls):
-                    with cols[i % 3]:
-                        show_image(u)
-        st.caption("Οι φωτογραφίες φαίνονται μόνο στα μέλη. Μην τις μοιράζεσαι έξω από την ομάδα.")
+        else:
+            al = al.sort_values("date", ascending=False)
+            labels = {r["id"]: "📁 %s · %s" % (r["title"], nice_date(r["_d"])) for _, r in al.iterrows()}
+            aid = st.selectbox("Άλμπουμ", list(labels), format_func=lambda k: labels[k])
+            a_ = al[al["id"] == aid].iloc[0]
+            links = [u.strip() for u in a_["urls"].replace(",", "\n").split("\n") if u.strip()]
+            with st.spinner("Φόρτωση..."):
+                items, errs = media_items(links)
+            imgs = [i for i in items if i[0] in ("drive_img", "img_url")]
+            vids = [i for i in items if i[0] in ("drive_vid", "video_url")]
+            st.caption("%d φωτογραφίες · %d βίντεο" % (len(imgs), len(vids)))
+            show_n = st.session_state.get("ph_n_" + aid, 24)
+            cols = st.columns(3)
+            for i, (kind, src, nm) in enumerate(imgs[:show_n]):
+                with cols[i % 3]:
+                    try:
+                        st.image(drive_image(src) if kind == "drive_img" else src, use_container_width=True)
+                    except Exception:
+                        st.caption("⚠️ " + (nm or "φωτογραφία"))
+            if len(imgs) > show_n:
+                if st.button("Περισσότερες φωτογραφίες (%d ακόμα)" % (len(imgs) - show_n), key="more_" + aid):
+                    st.session_state["ph_n_" + aid] = show_n + 24
+                    st.rerun()
+            for kind, src, nm in vids:
+                if kind == "video_url":
+                    st.video(src)
+                    continue
+                name, size = (nm.split("|") + ["0"])[:2]
+                mb = int(size or 0) / 1048576
+                st.markdown("🎬 **%s**%s" % (H(name), (" · %.0f MB" % mb) if mb else ""))
+                if mb > MAX_VIDEO_MB:
+                    st.caption("Πολύ μεγάλο για προβολή εδώ (πάνω από %d MB). Ανέβασέ το καλύτερα στο YouTube ως «Μη καταχωρημένο»." % MAX_VIDEO_MB)
+                elif st.button("▶️ Προβολή", key="pv_" + src):
+                    with st.spinner("Φόρτωση βίντεο..."):
+                        st.video(drive_video(src))
+            if errs and is_admin():
+                st.warning("Δεν άνοιξαν:\n\n" + "\n\n".join(errs))
+        st.caption("🔒 Οι φωτογραφίες φαίνονται μόνο στα μέλη. Μην τις μοιράζεσαι έξω από την ομάδα.")
     else:
         st.info("Οι φωτογραφίες φαίνονται μόνο στα μέλη.")
 
@@ -1030,7 +1179,7 @@ with tabs[9]:
 
         sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "Ποιοι έρχονται", "Παρουσίες",
                                                 "Ιδέες", "Ψηφοφορίες / Quiz", "Λόγος & γιορτές", "Μέλη & κωδικοί",
-                                                "QR & μοίρασμα", "Επεξεργασία όλων"],
+                                                "Φωτογραφίες", "QR & μοίρασμα", "Επεξεργασία όλων"],
                        horizontal=True)
 
         if sec == "Παρουσίες":
@@ -1081,6 +1230,34 @@ with tabs[9]:
             if st.button("Αποθήκευση γιορτών"):
                 save_df("feasts", fdf)
                 st.success("Αποθηκεύτηκε.")
+
+        if sec == "Φωτογραφίες":
+            em = sa_email()
+            st.markdown("""**Πώς ανεβάζεις φωτογραφίες και βίντεο**
+1. Στο **Google Drive** (με τον Gmail της εφαρμογής ή τον δικό σου) φτιάξε έναν φάκελο, π.χ. *ΧΜΟ Φωτογραφίες*.
+2. Κοινοποίησέ τον **μία φορά** στο παρακάτω email ως **Θεατή** - ΟΧΙ «Οποιοσδήποτε έχει τον σύνδεσμο».
+3. Μέσα του φτιάχνεις υποφάκελο για κάθε δράση και ανεβάζεις εκεί φωτογραφίες/βίντεο (και από το κινητό, με την εφαρμογή Drive).
+4. Εδώ φτιάχνεις άλμπουμ και βάζεις το link του υποφακέλου. Ό,τι προσθέτεις μετά στον φάκελο εμφανίζεται μόνο του.""")
+            if em:
+                st.code(em, language=None)
+            else:
+                st.warning("Δεν έχει συνδεθεί λογαριασμός Google - δουλεύουν μόνο links YouTube / δημόσιες εικόνες.")
+            st.caption("Βίντεο: μικρά (έως %d MB) παίζουν από το Drive. Για μεγαλύτερα, ανέβασέ τα στο YouTube ως "
+                       "«Μη καταχωρημένο» και βάλε το link." % MAX_VIDEO_MB)
+            with st.form("nalb", clear_on_submit=True):
+                t1 = st.text_input("Τίτλος άλμπουμ *", placeholder="π.χ. Εκδρομή στην Κερκίνη")
+                d1 = st.date_input("Ημερομηνία", value=today(), format="DD/MM/YYYY")
+                lk = st.text_area("Link φακέλου Drive (ή links YouTube / φωτογραφιών, ένα ανά γραμμή) *")
+                st.checkbox("Βεβαιώνω ότι για τα παιδιά που φαίνονται υπάρχει συγκατάθεση γονέων", key="consent")
+                if st.form_submit_button("Δημιουργία άλμπουμ", type="primary"):
+                    if not st.session_state.get("consent"):
+                        st.error("Τσέκαρε πρώτα τη συγκατάθεση γονέων.")
+                    elif t1.strip() and lk.strip():
+                        add("albums", title=t1.strip(), date=str(d1), urls=lk.strip())
+                        st.success("Το άλμπουμ δημιουργήθηκε. Δες το στην καρτέλα 🖼️.")
+            if st.button("🔄 Ανανέωση (αν πρόσθεσες φωτογραφίες στο Drive)"):
+                drive_list.clear()
+                st.success("Έγινε.")
 
         if sec == "QR & μοίρασμα":
             url = st.text_input("Διεύθυνση της εφαρμογής", value=app_url(),
