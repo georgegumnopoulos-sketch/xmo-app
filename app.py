@@ -11,6 +11,7 @@
 import json
 import os
 import random
+import time
 import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -68,6 +69,19 @@ TABLES = {
     "answers":  ["id", "quiz_id", "member", "correct", "ts"],
     "words":    ["id", "date", "text", "source"],
     "feasts":   ["id", "day", "text"],
+    "bonus":    ["id", "member", "name", "points", "reason", "ref", "ts"],
+    "checkin":  ["id", "event_id", "token", "date"],
+    "questions": ["id", "text", "ts", "status"],
+    "reactions": ["id", "news_id", "member", "emoji"],
+    "challenges": ["id", "title", "text", "start", "end", "points"],
+    "challdone": ["id", "ch_id", "member", "name", "ts"],
+    "wall":     ["id", "text", "name", "ts", "approved"],
+    "ratings":  ["id", "event_id", "member", "stars", "comment", "ts"],
+    "shifts":   ["id", "title", "date", "time", "slots", "note"],
+    "shiftsign": ["id", "shift_id", "member", "name"],
+    "bring":    ["id", "event_id", "item", "member", "name"],
+    "livequiz": ["id", "set", "question", "options", "correct"],
+    "puzzles":  ["id", "kind", "answer", "hint1", "hint2", "hint3", "explain", "active"],
 }
 
 
@@ -117,6 +131,20 @@ class LocalStore:
             self._save(d)
 
 
+def _retry(fn, *a, **k):
+    """Το Google Sheets επιτρέπει ~60 αιτήματα το λεπτό: αν τα ξεπεράσουμε, περιμένουμε λίγο και ξαναδοκιμάζουμε."""
+    import time
+    for i in range(5):
+        try:
+            return fn(*a, **k)
+        except Exception as e:  # noqa
+            msg = str(e)
+            if i < 4 and any(x in msg for x in ("429", "Quota", "quota", "RATE_LIMIT", "500", "502", "503")):
+                time.sleep(1.5 * (2 ** i))
+                continue
+            raise
+
+
 class SheetStore:
     name = "Google Sheet"
 
@@ -132,26 +160,26 @@ class SheetStore:
             try:
                 w = self.sh.worksheet(table)
             except gspread.WorksheetNotFound:
-                w = self.sh.add_worksheet(title=table, rows=200, cols=len(TABLES[table]))
-                w.update([TABLES[table]], "A1")
+                w = _retry(self.sh.add_worksheet, title=table, rows=200, cols=len(TABLES[table]))
+                _retry(w.update, [TABLES[table]], "A1")
             self._ws[table] = w
         return self._ws[table]
 
     def read(self, table):
-        vals = self.ws(table).get_all_values()
+        vals = _retry(self.ws(table).get_all_values)
         if not vals:
             return []
         head = vals[0]
         return [dict(zip(head, r + [""] * (len(head) - len(r)))) for r in vals[1:] if any(c.strip() for c in r)]
 
     def append(self, table, row):
-        self.ws(table).append_row([str(row.get(c, "")) for c in TABLES[table]], value_input_option="RAW")
+        _retry(self.ws(table).append_row, [str(row.get(c, "")) for c in TABLES[table]], value_input_option="RAW")
 
     def replace(self, table, rows):
         w = self.ws(table)
-        w.clear()
-        w.update([TABLES[table]] + [[str(r.get(c, "")) for c in TABLES[table]] for r in rows], "A1",
-                 value_input_option="RAW")
+        data = [TABLES[table]] + [[str(r.get(c, "")) for c in TABLES[table]] for r in rows]
+        _retry(w.clear)
+        _retry(w.update, data, "A1", value_input_option="RAW")
 
 
 def sheet_id():
@@ -315,22 +343,35 @@ def get_store():
 STORE, STORE_ERR = get_store()
 
 
-@st.cache_data(ttl=60, show_spinner=False)
-def _read_cached(table):
+@st.cache_resource
+def _versions():
+    return {}
+
+
+def _bump(table):
+    v = _versions()
+    v[table] = v.get(table, 0) + 1
+
+
+@st.cache_data(ttl=180, show_spinner=False, max_entries=300)
+def _read_cached(table, ver=0):
     rows = STORE.read(table)
     df = pd.DataFrame(rows, columns=TABLES[table]) if rows else pd.DataFrame(columns=TABLES[table])
-    return df.fillna("").astype(str)
+    for c in TABLES[table]:
+        if c not in df.columns:
+            df[c] = ""
+    return df[TABLES[table]].fillna("").astype(str)
 
 
 def T(table):
-    return _read_cached(table).copy()
+    return _read_cached(table, _versions().get(table, 0)).copy()
 
 
 def add(table, **row):
     if "id" in TABLES[table] and not row.get("id"):
         row["id"] = uuid.uuid4().hex[:8]
     STORE.append(table, {c: row.get(c, "") for c in TABLES[table]})
-    _read_cached.clear()
+    _bump(table)
 
 
 def save_df(table, df):
@@ -339,7 +380,7 @@ def save_df(table, df):
         df["id"] = [i if i.strip() else uuid.uuid4().hex[:8] for i in df["id"]]
     rows = [{c: r.get(c, "") for c in TABLES[table]} for r in df.to_dict("records")]
     STORE.replace(table, rows)
-    _read_cached.clear()
+    _bump(table)
 
 
 def delete_where(table, **cond):
@@ -432,6 +473,20 @@ def member():
     return st.session_state.get("member")
 
 
+def do_login(code):
+    mem = T("members")
+    row = mem[(mem["code"].str.strip() == str(code).strip()) & mem["active"].map(lambda v: v == "" or yes(v)).astype(bool)]
+    if str(code).strip() and len(row):
+        st.session_state["member"] = {"code": row.iloc[0]["code"], "name": row.iloc[0]["name"],
+                                      "team": row.iloc[0]["team"]}
+        try:
+            st.query_params["m"] = row.iloc[0]["code"]
+        except Exception:
+            pass
+        return True
+    return False
+
+
 def login_box(where):
     """Είσοδος με τον προσωπικό κωδικό μέλους."""
     if member():
@@ -440,6 +495,10 @@ def login_box(where):
         c1.success("👤 %s" % m["name"])
         if c2.button("Έξοδος", key="out_" + where):
             st.session_state.pop("member", None)
+            try:
+                del st.query_params["m"]
+            except Exception:
+                pass
             st.rerun()
         return True
     with st.form("login_" + where, clear_on_submit=False):
@@ -447,11 +506,7 @@ def login_box(where):
                              help="Σου τον δίνει ο ομαδάρχης σου.")
         ok = st.form_submit_button("Είσοδος")
     if ok:
-        mem = T("members")
-        row = mem[(mem["code"].str.strip() == code.strip()) & mem["active"].map(lambda v: v == "" or yes(v)).astype(bool)]
-        if code.strip() and len(row):
-            st.session_state["member"] = {"code": row.iloc[0]["code"], "name": row.iloc[0]["name"],
-                                          "team": row.iloc[0]["team"]}
+        if do_login(code):
             st.rerun()
         else:
             st.error("Ο κωδικός δεν βρέθηκε. Ρώτα τον ομαδάρχη σου.")
@@ -588,6 +643,25 @@ h2, h3{font-weight:800 !important;letter-spacing:-.3px}
 .calg td .fe{display:block;font-size:.6rem;color:#9de0bd;line-height:1.1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .st-key-calnav [data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important;gap:8px}
 .st-key-calnav [data-testid="stColumn"], .st-key-calnav [data-testid="column"]{min-width:0 !important;width:auto !important}
+/* ζωντανό quiz */
+.lvq{font-size:1.45rem;font-weight:800;line-height:1.3;margin:6px 0 10px}
+.lvt{display:inline-block;background:#f2b632;color:#1a1a1a;font-weight:800;border-radius:999px;padding:2px 12px}
+.proj{background:#0d1726;border:2px solid #2f7dd1;border-radius:20px;padding:24px;text-align:center}
+.proj .q{font-size:2rem;font-weight:800;margin:10px 0 16px}
+.proj .t{font-size:3rem;font-weight:800;color:#f2c14e}
+.bar{display:flex;align-items:center;gap:10px;margin:6px 0;text-align:left}
+.bar .l{flex:0 0 40%;font-weight:600}
+.bar .b{height:26px;border-radius:8px;background:#2f7dd1}
+.bar.ok .b{background:#4cbf8a}
+.bar .n{font-weight:800}
+.tiles{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.tiles span{width:40px;height:46px;border-radius:10px;background:#f2b632;color:#1a1a1a;font-weight:800;font-size:1.4rem;
+  display:flex;align-items:center;justify-content:center;box-shadow:0 3px 0 #b8861b}
+.wall{background:#1b2230;border-radius:14px;padding:12px 14px;margin:8px 0;border:1px solid #263042}
+.wall .w{color:#8b96a8;font-size:.8rem;margin-top:4px}
+[class*="st-key-rx"] [data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important;gap:6px}
+[class*="st-key-rx"] [data-testid="stColumn"], [class*="st-key-rx"] [data-testid="column"]{min-width:0 !important;width:auto !important;flex:0 0 auto !important}
+[class*="st-key-rx"] button{min-height:34px !important;padding:2px 12px !important;border-radius:999px !important}
 .stat{display:flex;gap:10px;flex-wrap:wrap}
 .stat div{flex:1;min-width:110px;background:#171d28;border:1px solid #263042;border-radius:14px;padding:12px;text-align:center}
 .stat b{display:block;font-size:1.6rem;color:#f2c14e}
@@ -673,21 +747,42 @@ def feasts_on(d):
 BADGES = [(1, "🌱", "Πρώτη παρουσία"), (5, "⭐", "5 συναντήσεις"), (10, "🏅", "10 συναντήσεις"),
           (20, "🏆", "20 συναντήσεις"), (40, "👑", "40 συναντήσεις")]
 QUIZ_BADGES = [(1, "🧠", "Πρώτη σωστή απάντηση"), (5, "📚", "5 σωστές"), (15, "🎓", "15 σωστές")]
+EXTRA_BADGES = [("chall", 1, "🤝", "Πρώτη καλή πράξη"), ("chall", 5, "💛", "5 προκλήσεις"),
+                ("games", 1, "🧩", "Πρώτο παιχνίδι"), ("games", 10, "🦉", "10 παιχνίδια"),
+                ("live", 1, "🎮", "Live quiz"), ("live", 5, "🚀", "5 live quiz")]
 
 
 def scores():
-    """Πόντοι: 10 για κάθε παρουσία, 5 για κάθε σωστή απάντηση στο quiz."""
+    """Πόντοι: 10/παρουσία · 5/σωστή απάντηση quiz · πρόκληση εβδομάδας · μπόνους (live quiz, παιχνίδια)."""
     mem = T("members")
     at = T("attendance")
     an = T("answers")
+    bo = T("bonus")
+    ch = T("challenges")
+    cd = T("challdone")
+    chp = {r["id"]: int(r["points"]) if str(r["points"]).strip().isdigit() else 10 for _, r in ch.iterrows()}
     rows = []
     for _, m in mem.iterrows():
         if m["active"] and not yes(m["active"]):
             continue
-        na = int((at["member"] == m["code"]).sum())
-        nq = int(((an["member"] == m["code"]) & (an["correct"] == "1")).sum())
-        rows.append({"code": m["code"], "name": m["name"], "att": na, "quiz": nq, "pts": na * 10 + nq * 5})
+        c = m["code"]
+        na = int((at["member"] == c).sum())
+        nq = int(((an["member"] == c) & (an["correct"] == "1")).sum())
+        mb = bo[bo["member"] == c]
+        nb = sum(int(x) for x in mb["points"] if str(x).strip().lstrip("-").isdigit())
+        mine_ch = cd[cd["member"] == c]
+        nc = len(mine_ch)
+        pc = sum(chp.get(x, 10) for x in mine_ch["ch_id"])
+        ng = int(mb["reason"].isin(["κρυπτόλεξο", "Άγιος"]).sum())
+        nl = int((mb["reason"] == "live").sum())
+        rows.append({"code": c, "name": m["name"], "att": na, "quiz": nq, "chall": nc, "games": ng, "live": nl,
+                     "pts": na * 10 + nq * 5 + nb + pc})
     return sorted(rows, key=lambda r: -r["pts"])
+
+
+def give_bonus(m, pts, reason, ref):
+    add("bonus", member=m["code"], name=m["name"], points=str(int(pts)), reason=reason, ref=ref,
+        ts=datetime.now(TZ).isoformat()[:16])
 
 
 # ======================================================================= μοίρασμα
@@ -767,16 +862,276 @@ def seed_once():
 
 
 seed_once()
+
+
+@st.cache_resource
+def seed_extras_once():
+    with _LOCK:
+        if not (len(T("livequiz")) or len(T("puzzles")) or len(T("challenges")) or len(T("shifts"))):
+            for q, o, c in [("Σε ποια πόλη γεννήθηκε ο Χριστός;", "Ναζαρέτ|Βηθλεέμ|Ιερουσαλήμ|Καπερναούμ", "Βηθλεέμ"),
+                            ("Πόσοι ήταν οι Μάγοι που προσκύνησαν τον Χριστό (κατά την παράδοση);", "2|3|5|12", "3"),
+                            ("Ποιος Άγιος γιορτάζει την Πρωτοχρονιά;", "Αγ. Νικόλαος|Αγ. Βασίλειος|Αγ. Γεώργιος|Αγ. Δημήτριος",
+                             "Αγ. Βασίλειος")]:
+                add("livequiz", set="Χριστούγεννα", question=q, options=o, correct=c)
+            add("puzzles", kind="anagram", answer="ΑΓΑΠΗ", hint1="Η μεγαλύτερη από τις αρετές (Α΄ Κορ. 13)",
+                explain="«Νυνὶ δὲ μένει πίστις, ἐλπίς, ἀγάπη, τὰ τρία ταῦτα· μείζων δὲ τούτων ἡ ἀγάπη.»", active="ΝΑΙ")
+            add("puzzles", kind="saint", answer="Άγιος Νικόλαος", hint1="Ήταν επίσκοπος στα Μύρα της Λυκίας.",
+                hint2="Είναι προστάτης των ναυτικών.", hint3="Γιορτάζει στις 6 Δεκεμβρίου.",
+                explain="Ο Άγιος Νικόλαος, ο θαυματουργός.", active="ΝΑΙ")
+            t0 = today()
+            add("challenges", title="Μια καλή πράξη κρυφά", text="Κάνε κάτι καλό για κάποιον χωρίς να το πεις σε κανέναν.",
+                start=str(t0), end=str(t0 + timedelta(days=6)), points="10")
+            add("shifts", title="Βοήθεια στο συσσίτιο", date=str(t0 + timedelta(days=(5 - t0.weekday()) % 7 or 7)),
+                time="10:00", slots="5", note="Φορέστε άνετα ρούχα.")
+    return True
+
+
+seed_extras_once()
+
+# αυτόματη είσοδος από τη διεύθυνση (?m=κωδικός) - π.χ. όταν ανοίγει από το εικονίδιο της αρχικής οθόνης
+if not member():
+    try:
+        _m = st.query_params.get("m")
+        if _m:
+            do_login(_m)
+    except Exception:
+        pass
+
+
+def do_checkin(token):
+    """Check-in στη συνάντηση με τον κωδικό της ημέρας: γράφει παρουσία (+10 πόντοι)."""
+    ci = T("checkin")
+    row = ci[(ci["token"].str.strip().str.upper() == str(token).strip().upper()) & (ci["date"] == str(today()))]
+    if not len(row):
+        return "bad", ""
+    eid = row.iloc[-1]["event_id"]
+    m = member()
+    at = T("attendance")
+    if len(at[(at["event_id"] == eid) & (at["member"] == m["code"])]):
+        return "again", eid
+    add("attendance", event_id=eid, member=m["code"], name=m["name"])
+    return "ok", eid
+
+
+def event_title(eid):
+    ev_ = T("events")
+    r = ev_[ev_["id"] == eid]
+    return r.iloc[0]["title"] if len(r) else "συνάντηση"
+
+
+try:
+    _ck = st.query_params.get("checkin")
+except Exception:
+    _ck = None
+if _ck:
+    if member():
+        res_, eid_ = do_checkin(_ck)
+        if res_ == "ok":
+            st.success("📍 Καλώς ήρθες, %s! Check-in στη «%s» · +10 πόντοι 🎉" % (member()["name"], event_title(eid_)))
+            st.balloons()
+        elif res_ == "again":
+            st.info("Έχεις ήδη κάνει check-in σήμερα 👍")
+        else:
+            st.warning("Ο κωδικός check-in δεν ισχύει (ίσως είναι από άλλη μέρα).")
+        try:
+            del st.query_params["checkin"]
+        except Exception:
+            pass
+    else:
+        st.info("📍 Για το check-in, κάνε είσοδο με τον κωδικό σου:")
+        login_box("checkin")
 if (STORE.name == LocalStore.name) and is_admin():
     st.warning("Τα δεδομένα αποθηκεύονται σε τοπικό αρχείο. Στο Streamlit Cloud σβήνονται σε κάθε επανεκκίνηση - "
                "σύνδεσε Google Sheet (δες ΟΔΗΓΙΕΣ).")
 
+# ======================================================================= διαδραστικά: βοηθητικά
+EMOJIS = ["👍", "❤️", "🙏", "😂"]
+
+
+def reactions_row(nid):
+    rx = T("reactions")
+    rx = rx[rx["news_id"] == nid]
+    m = member()
+    try:
+        box = st.container(key="rx" + nid)
+    except TypeError:
+        box = st.container()
+    cols = box.columns(len(EMOJIS) + 1)
+    for i, em in enumerate(EMOJIS):
+        n = int((rx["emoji"] == em).sum())
+        mine = bool(m) and bool(len(rx[(rx["emoji"] == em) & (rx["member"] == m["code"])]))
+        if cols[i].button("%s %d" % (em, n) if n else em, key="rx_%s_%d" % (nid, i), disabled=not m,
+                          type="primary" if mine else "secondary",
+                          help=None if m else "Κάνε είσοδο για να αντιδράσεις"):
+            if mine:
+                delete_where("reactions", news_id=nid, member=m["code"], emoji=em)
+            else:
+                add("reactions", news_id=nid, member=m["code"], emoji=em)
+            st.rerun()
+
+
+def active_challenges():
+    ch = T("challenges")
+    ch["_s"] = ch["start"].map(pdate)
+    ch["_e"] = ch["end"].map(pdate)
+    return ch[ch.apply(lambda r: (r["_s"] is None or r["_s"] <= today()) and (r["_e"] is None or r["_e"] >= today()),
+                       axis=1).astype(bool)] if len(ch) else ch
+
+
+def challenge_card(ch_, where):
+    cd = T("challdone")
+    done = cd[cd["ch_id"] == ch_["id"]]
+    m = member()
+    pts = ch_["points"] if str(ch_["points"]).strip().isdigit() else "10"
+    st.markdown('<div class="card"><span class="badge">🤝 ΠΡΟΚΛΗΣΗ ΤΗΣ ΕΒΔΟΜΑΔΑΣ · +%s</span><div class="big">%s</div>'
+                '<div class="muted">%s</div><div class="going" style="margin-top:8px">💪 %d μέλη το έκαναν</div></div>' % (
+                    H(pts), H(ch_["title"]), H(ch_["text"]), len(done)), unsafe_allow_html=True)
+    if m:
+        if len(done[done["member"] == m["code"]]):
+            st.caption("✅ Το έκανες! Μπράβο σου.")
+        elif st.button("✅ Το έκανα!", key="chd_%s_%s" % (where, ch_["id"]), type="primary"):
+            add("challdone", ch_id=ch_["id"], member=m["code"], name=m["name"], ts=datetime.now(TZ).isoformat()[:16])
+            st.balloons()
+            st.rerun()
+
+
+def rate_card():
+    ev_ = T("events")
+    ev_["_d"] = ev_["date"].map(pdate)
+    past = ev_[ev_["_d"].map(lambda d: d is not None and 0 < (today() - d).days <= 7).astype(bool)]
+    if not len(past):
+        return
+    e_ = past.sort_values("date").iloc[-1]
+    m = member()
+    rt = T("ratings")
+    if len(rt[(rt["event_id"] == e_["id"]) & (rt["member"] == m["code"])]):
+        return
+    with st.container(border=True):
+        st.markdown("**⭐ Πώς σου φάνηκε η «%s»;**" % H(e_["title"]))
+        try:
+            stars = st.feedback("stars", key="rt_" + e_["id"])
+            stars = None if stars is None else stars + 1
+        except Exception:
+            stars = st.radio("Αστέρια", [1, 2, 3, 4, 5], index=None, horizontal=True, key="rt_" + e_["id"])
+        com = st.text_input("Τι σου άρεσε ή τι να αλλάξουμε; (προαιρετικό)", key="rtc_" + e_["id"], max_chars=300)
+        if st.button("Στείλε", key="rtb_" + e_["id"], disabled=stars is None):
+            add("ratings", event_id=e_["id"], member=m["code"], stars=str(stars), comment=com.strip(),
+                ts=datetime.now(TZ).isoformat()[:16])
+            st.success("Ευχαριστούμε! 🙏")
+            st.rerun()
+
+
+# ----- ζωντανό quiz: η κατάσταση κρατιέται στη μνήμη (γρήγορο, χωρίς αιτήματα στο Google)
+LIVE_LIMIT = 20
+SHAPES = ["🔺", "🔷", "🟡", "🟩", "🟣", "🟠"]
+
+
+@st.cache_resource
+def live_state():
+    return {"on": False, "set": "", "qs": [], "i": -1, "phase": "idle", "t0": 0.0, "ans": {}, "score": {},
+            "names": {}, "last": {}, "saved": False, "lock": threading.Lock()}
+
+
+def live_q(L):
+    return L["qs"][L["i"]] if 0 <= L["i"] < len(L["qs"]) else None
+
+
+def live_rank(L):
+    return sorted(L["score"].items(), key=lambda kv: -kv[1])
+
+
+def live_reveal(L):
+    q = live_q(L)
+    with L["lock"]:
+        if L["phase"] != "question" or not q:
+            return
+        L["last"] = {}
+        for code, (k, el) in L["ans"].get(L["i"], {}).items():
+            pts = 500 + int(500 * max(0.0, 1 - el / LIVE_LIMIT)) if k == q["correct"] else 0
+            L["score"][code] = L["score"].get(code, 0) + pts
+            L["last"][code] = pts
+        L["phase"] = "reveal"
+
+
+def live_finish(L):
+    """Τέλος: πόντοι στην εφαρμογή = 5 ανά σωστή + 15/10/5 στους 3 πρώτους."""
+    with L["lock"]:
+        if L["saved"]:
+            L["phase"] = "end"
+            return
+        L["phase"] = "end"
+        L["saved"] = True
+        correct = {}
+        for i, q in enumerate(L["qs"]):
+            for code, (k, el) in L["ans"].get(i, {}).items():
+                if k == q["correct"]:
+                    correct[code] = correct.get(code, 0) + 1
+        rank = [c for c, sc in live_rank(L) if sc > 0]
+        extra = {c: b for c, b in zip(rank[:3], [15, 10, 5])}
+        rows = []
+        for code in set(list(correct) + list(extra)):
+            pts = correct.get(code, 0) * 5 + extra.get(code, 0)
+            if pts > 0:
+                rows.append({"id": "", "member": code, "name": L["names"].get(code, ""), "points": str(pts),
+                             "reason": "live", "ref": L["set"], "ts": datetime.now(TZ).isoformat()[:16]})
+    if rows:
+        save_df("bonus", pd.concat([T("bonus"), pd.DataFrame(rows, columns=TABLES["bonus"])], ignore_index=True))
+
+
+def norm_ans(x):
+    x = up_noacc(x)
+    for w in ("ΑΓΙΟΣ ", "ΑΓΙΑ ", "ΑΓ. ", "ΑΓ "):
+        x = x.replace(w, "")
+    return "".join(ch for ch in x if ch.isalnum())
+
+
+def scramble(word, seed):
+    letters = [c for c in up_noacc(word) if c != " "]
+    rnd = random.Random(seed)
+    for _ in range(20):
+        rnd.shuffle(letters)
+        if "".join(letters) != up_noacc(word).replace(" ", ""):
+            break
+    return letters
+
+
+def already_played(pid):
+    m = member()
+    if not m:
+        return None
+    bo = T("bonus")
+    r = bo[(bo["member"] == m["code"]) & (bo["ref"] == pid)]
+    return r.iloc[0] if len(r) else None
+
+
 # ======================================================================= καρτέλες
-tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🙋 Υποομάδες", "🗳️ Ψηφοφορία", "❓ Quiz",
-                "🏅 Εγώ", "🖼️ Φωτογραφίες", "💡 Ιδέες", "📞 Τηλέφωνα", "⚙️"])
+tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🎮 Live", "🧩 Παιχνίδια", "💬 Παρέα", "🙋 Ομάδες",
+                "🗳️ Ψηφοφορία", "🏅 Εγώ", "🖼️ Φωτογραφίες", "📞 Τηλέφωνα", "⚙️"])
+(T_HOME, T_CAL, T_LIVE, T_GAMES, T_PAREA, T_GROUPS, T_POLLS, T_ME, T_PHOTOS, T_PHONES, T_ADMIN) = tabs
 
 # ----------------------------------------------------------------- 🏠 Αρχική
-with tabs[0]:
+with T_HOME:
+    # 📍 check-in με τον κωδικό της οθόνης
+    if member():
+        _ci = T("checkin")
+        _ci = _ci[_ci["date"] == str(today())]
+        if len(_ci):
+            _at = T("attendance")
+            _done = len(_at[(_at["member"] == member()["code"]) & _at["event_id"].isin(list(_ci["event_id"]))])
+            if not _done:
+                with st.container(border=True):
+                    st.markdown("**📍 Είσαι στη συνάντηση; Κάνε check-in!**  \nΓράψε τον κωδικό που δείχνει η οθόνη (+10 πόντοι).")
+                    c1_, c2_ = st.columns([2, 1])
+                    tok_ = c1_.text_input("Κωδικός", key="ck_in", label_visibility="collapsed", placeholder="π.χ. 4821")
+                    if c2_.button("Check-in", type="primary", use_container_width=True):
+                        r_, e_ = do_checkin(tok_)
+                        if r_ == "ok":
+                            st.balloons()
+                            st.success("Καλώς ήρθες! +10 πόντοι 🎉")
+                        elif r_ == "again":
+                            st.info("Έχεις ήδη κάνει check-in.")
+                        else:
+                            st.error("Λάθος κωδικός.")
     ev = T("events")
     ev["_d"] = ev["date"].map(pdate)
     up = ev[ev["_d"].map(lambda d: d is not None and d >= today()).astype(bool)].sort_values(["_d", "time"])
@@ -816,6 +1171,30 @@ with tabs[0]:
         st.markdown('<div class="going">👥 %s</div>' % (
             "Γίνε ο πρώτος που λέει «θα έρθω»!" if not len(going) else
             ("1 έχει πει «θα έρθω»" if len(going) == 1 else "%d έχουν πει «θα έρθω»" % len(going))), unsafe_allow_html=True)
+        br_ = T("bring")
+        items_ = br_[br_["event_id"] == e["id"]]
+        if len(items_):
+            taken_ = int((items_["member"] != "").sum())
+            with st.expander("🎒 Τι φέρνω; (%d από %d έχουν αναλάβει)" % (taken_, len(items_))):
+                for idx_, it_ in items_.iterrows():
+                    c1_, c2_ = st.columns([3, 2])
+                    c1_.markdown("**%s**" % H(it_["item"]))
+                    if not it_["member"]:
+                        if c2_.button("🙋 Το φέρνω εγώ", key="br_" + it_["id"], disabled=not m, use_container_width=True):
+                            full_ = T("bring")
+                            full_.loc[full_["id"] == it_["id"], ["member", "name"]] = [m["code"], m["name"]]
+                            save_df("bring", full_)
+                            st.rerun()
+                    elif m and it_["member"] == m["code"]:
+                        if c2_.button("✅ Εγώ · ακύρωση", key="br_" + it_["id"], use_container_width=True):
+                            full_ = T("bring")
+                            full_.loc[full_["id"] == it_["id"], ["member", "name"]] = ["", ""]
+                            save_df("bring", full_)
+                            st.rerun()
+                    else:
+                        c2_.caption("✔ %s" % H(it_["name"]))
+                if not m:
+                    st.caption("Κάνε είσοδο για να αναλάβεις κάτι.")
         with st.expander("📤 Μοίρασέ το στην παρέα"):
             share_buttons(e, "home")
         if not m:
@@ -839,6 +1218,14 @@ with tabs[0]:
                       '<div class="src">%s</div></div></div>') % ("10px" if fe else "0", H(w["text"]), H(w["source"]))
         st.markdown(html_ + "</div>", unsafe_allow_html=True)
 
+    # 🤝 πρόκληση της εβδομάδας
+    for _, ch_ in active_challenges().iterrows():
+        challenge_card(ch_, "home")
+
+    # ⭐ αξιολόγηση της τελευταίας δράσης
+    if member():
+        rate_card()
+
     st.subheader("📢 Ανακοινώσεις")
     nw = T("news")
     nw["_d"] = nw["date"].map(pdate)
@@ -860,6 +1247,7 @@ with tabs[0]:
         st.markdown('<div class="card news%s"><div class="t">%s%s</div><div class="d">%s</div><div class="b">%s</div></div>' % (
             " pin" if yes(n["pinned"]) else "", "📌 " if yes(n["pinned"]) else "", H(n["title"]), nice_date(n["_d"]),
             H(n["body"]).replace("\n", "<br>")), unsafe_allow_html=True)
+        reactions_row(n["id"])
         if n["image"]:
             with st.expander("🖼️ Φωτογραφία"):
                 show_image(n["image"])
@@ -869,7 +1257,7 @@ with tabs[0]:
                 st.markdown("**%s** · %s  \n%s" % (n["title"], nice_date(n["_d"]), n["body"]))
 
 # ----------------------------------------------------------------- 📅 Πρόγραμμα
-with tabs[1]:
+with T_CAL:
     import calendar as _cal
     if "cal_ym" not in st.session_state:
         st.session_state["cal_ym"] = (today().year, today().month)
@@ -933,8 +1321,65 @@ with tabs[1]:
     else:
         st.caption("Δεν έχει οριστεί πρόγραμμα.")
 
+# ----------------------------------------------------------------- 🎮 Live
+@st.fragment(run_every=2)
+def live_member_view():
+    L = live_state()
+    m = member()
+    if not L["on"]:
+        st.info("Δεν τρέχει ζωντανό παιχνίδι αυτή τη στιγμή. Όταν το ξεκινήσει ο ομαδάρχης, θα εμφανιστεί εδώ μόνο του. ⏳")
+        return
+    q = live_q(L)
+    L["names"][m["code"]] = m["name"]
+    if L["phase"] == "question" and q:
+        left = max(0, LIVE_LIMIT - int(time.time() - L["t0"]))
+        st.markdown('<span class="lvt">Ερώτηση %d/%d · ⏱ %d″</span><div class="lvq">%s</div>' % (
+            L["i"] + 1, len(L["qs"]), left, H(q["question"])), unsafe_allow_html=True)
+        mine = L["ans"].get(L["i"], {}).get(m["code"])
+        if mine:
+            st.success("✅ Η απάντησή σου καταχωρίστηκε! Περίμενε τα αποτελέσματα...")
+        elif left <= 0:
+            st.warning("⏰ Τέλος χρόνου!")
+        else:
+            for k, opt in enumerate(q["options"]):
+                if st.button("%s  %s" % (SHAPES[k % len(SHAPES)], opt), key="lv_%d_%d" % (L["i"], k),
+                             use_container_width=True):
+                    with L["lock"]:
+                        if L["phase"] == "question" and m["code"] not in L["ans"].setdefault(L["i"], {}):
+                            L["ans"][L["i"]][m["code"]] = (k, time.time() - L["t0"])
+                    st.rerun(scope="fragment")
+    elif L["phase"] == "reveal" and q:
+        st.markdown('<div class="lvq">%s</div>' % H(q["question"]), unsafe_allow_html=True)
+        st.markdown("Σωστή απάντηση: **%s %s**" % (SHAPES[q["correct"] % len(SHAPES)] if q["correct"] >= 0 else "",
+                                                   H(q["options"][q["correct"]]) if q["correct"] >= 0 else "-"))
+        got = L["last"].get(m["code"])
+        if got:
+            st.success("🎉 Σωστά! +%d" % got)
+        elif m["code"] in L["ans"].get(L["i"], {}):
+            st.error("Όχι αυτή τη φορά 😅")
+        else:
+            st.caption("Δεν απάντησες σε αυτή.")
+        rk = [c for c, _ in live_rank(L)]
+        st.markdown("**Σύνολο: %d** · θέση **%s** από %d" % (
+            L["score"].get(m["code"], 0), (rk.index(m["code"]) + 1) if m["code"] in rk else "-", max(1, len(rk))))
+    elif L["phase"] == "end":
+        st.markdown("### 🏁 Τέλος παιχνιδιού!")
+        for i, (c, sc) in enumerate(live_rank(L)[:5]):
+            st.markdown('<div class="lb%s"><span class="r">%s</span>%s<span class="p">%d</span></div>' % (
+                " me" if c == m["code"] else "", {0: "🥇", 1: "🥈", 2: "🥉"}.get(i, str(i + 1)),
+                H(L["names"].get(c, "")), sc), unsafe_allow_html=True)
+        st.caption("Οι πόντοι πέρασαν στο 🏅 Εγώ (5 για κάθε σωστή + μπόνους στους 3 πρώτους).")
+
+
+with T_LIVE:
+    st.subheader("🎮 Ζωντανό παιχνίδι")
+    if login_box("live"):
+        live_member_view()
+    else:
+        st.info("Κάνε είσοδο για να παίξεις.")
+
 # ----------------------------------------------------------------- 🙋 Υποομάδες
-with tabs[2]:
+with T_GROUPS:
     st.subheader("Υποομάδες εργασιών")
     gr, su = T("groups"), T("signups")
     m = member()
@@ -956,8 +1401,37 @@ with tabs[2]:
         st.info("Για να δηλώσεις συμμετοχή, κάνε είσοδο με τον κωδικό σου.")
         login_box("groups")
 
+with T_GROUPS:
+    st.subheader("🤝 Βάρδιες εθελοντισμού")
+    shf = T("shifts")
+    shf["_d"] = shf["date"].map(pdate)
+    shf = shf[shf["_d"].map(lambda d: d is not None and d >= today()).astype(bool)].sort_values("date")
+    ss_ = T("shiftsign")
+    m = member()
+    if not len(shf):
+        st.caption("Δεν υπάρχουν βάρδιες αυτή τη στιγμή.")
+    for _, sh_ in shf.iterrows():
+        signed = ss_[ss_["shift_id"] == sh_["id"]]
+        slots = int(sh_["slots"]) if str(sh_["slots"]).strip().isdigit() else 0
+        with st.container(border=True):
+            st.markdown("**%s**  \n📅 %s%s%s" % (
+                H(sh_["title"]), nice_date(sh_["_d"]), (" · 🕐 " + H(sh_["time"])) if sh_["time"] else "",
+                ("  \n_%s_" % H(sh_["note"])) if sh_["note"] else ""))
+            st.progress(min(1.0, len(signed) / slots) if slots else 0.0,
+                        text="👥 %d από %d θέσεις" % (len(signed), slots) if slots else "👥 %d" % len(signed))
+            if m:
+                if len(signed[signed["member"] == m["code"]]):
+                    if st.button("✅ Είμαι μέσα · ακύρωση", key="sho_" + sh_["id"]):
+                        delete_where("shiftsign", shift_id=sh_["id"], member=m["code"])
+                        st.rerun()
+                elif slots and len(signed) >= slots:
+                    st.button("Γέμισε 🙌", key="shf_" + sh_["id"], disabled=True)
+                elif st.button("🙋 Δηλώνω συμμετοχή", key="shi_" + sh_["id"], type="primary"):
+                    add("shiftsign", shift_id=sh_["id"], member=m["code"], name=m["name"])
+                    st.rerun()
+
 # ----------------------------------------------------------------- 🗳️ Ψηφοφορία
-with tabs[3]:
+with T_POLLS:
     st.subheader("Ψηφοφορία")
     polls = T("polls")
     polls = polls[polls["active"].map(yes).astype(bool)]
@@ -987,7 +1461,7 @@ with tabs[3]:
                         st.rerun()
 
 # ----------------------------------------------------------------- ❓ Quiz
-with tabs[4]:
+with T_GAMES:
     st.subheader("Ερώτηση της εβδομάδας")
     qz = T("quiz")
     qz = qz[qz["active"].map(yes).astype(bool)]
@@ -1023,13 +1497,74 @@ with tabs[4]:
     if not member():
         st.caption("💡 Κάνε είσοδο με τον κωδικό σου για να μαζεύεις πόντους από το quiz.")
 
+with T_GAMES:
+    pz = T("puzzles")
+    pz = pz[pz["active"].map(yes).astype(bool)]
+    m = member()
+    for _, p_ in pz[pz["kind"] == "anagram"].iterrows():
+        st.subheader("🔤 Κρυπτόλεξο")
+        with st.container(border=True):
+            st.markdown("Βάλε τα γράμματα στη σωστή σειρά!")
+            st.markdown('<div class="tiles">%s</div>' % "".join("<span>%s</span>" % H(c) for c in scramble(p_["answer"], p_["id"])),
+                        unsafe_allow_html=True)
+            if p_["hint1"]:
+                st.caption("💡 " + p_["hint1"])
+            prev = already_played(p_["id"])
+            if prev is not None:
+                st.success("Το βρήκες! «%s» %s" % (p_["answer"], p_["explain"]))
+            else:
+                g = st.text_input("Η λέξη είναι:", key="an_" + p_["id"])
+                if st.button("Έλεγχος", key="anb_" + p_["id"]) and g.strip():
+                    if norm_ans(g) == norm_ans(p_["answer"]):
+                        st.balloons()
+                        st.success("Σωστά! 🎉 %s%s" % (p_["explain"], " (+5 πόντοι)" if m else ""))
+                        if m:
+                            give_bonus(m, 5, "κρυπτόλεξο", p_["id"])
+                    else:
+                        st.error("Όχι ακόμα - ξαναπροσπάθησε!")
+    for _, p_ in pz[pz["kind"] == "saint"].iterrows():
+        st.subheader("😇 Ποιος Άγιος είναι;")
+        with st.container(border=True):
+            hints = [h for h in (p_["hint1"], p_["hint2"], p_["hint3"]) if h.strip()]
+            prev = already_played(p_["id"])
+            if prev is not None:
+                st.success("✔ Το έπαιξες: %s. %s" % (p_["answer"], p_["explain"]))
+                continue
+            k_ = "sh_n_" + p_["id"]
+            n_ = st.session_state.get(k_, 1)
+            for i, h in enumerate(hints[:n_]):
+                st.markdown("**Στοιχείο %d:** %s" % (i + 1, H(h)))
+            st.caption("Βρες τον με %d στοιχείο/α → %d πόντοι" % (n_, {1: 15, 2: 10}.get(n_, 5)))
+            g = st.text_input("Ποιος είναι;", key="sg_" + p_["id"])
+            c1_, c2_, c3_ = st.columns(3)
+            if c1_.button("Έλεγχος", key="sgb_" + p_["id"], type="primary") and g.strip():
+                a_, b_ = norm_ans(g), norm_ans(p_["answer"])
+                if a_ and (a_ == b_ or (len(a_) >= 4 and (a_ in b_ or b_ in a_))):
+                    pts = {1: 15, 2: 10}.get(n_, 5)
+                    st.balloons()
+                    st.success("Σωστά! Είναι ο/η %s. %s%s" % (p_["answer"], p_["explain"], (" (+%d πόντοι)" % pts) if m else ""))
+                    if m:
+                        give_bonus(m, pts, "Άγιος", p_["id"])
+                else:
+                    st.error("Όχι... δοκίμασε ξανά ή πάρε άλλο στοιχείο.")
+            if n_ < len(hints) and c2_.button("➕ Άλλο στοιχείο", key="sgn_" + p_["id"]):
+                st.session_state[k_] = n_ + 1
+                st.rerun()
+            if c3_.button("🏳️ Πες μου", key="sgg_" + p_["id"]):
+                st.info("Είναι ο/η **%s**. %s" % (p_["answer"], p_["explain"]))
+                if m:
+                    give_bonus(m, 0, "παράλειψη", p_["id"])
+    if not m:
+        st.caption("💡 Κάνε είσοδο για να μαζεύεις πόντους από τα παιχνίδια.")
+
 # ----------------------------------------------------------------- 🏅 Εγώ
-with tabs[5]:
+with T_ME:
     st.subheader("Η πρόοδός μου")
     if login_box("me"):
         m = member()
         sc = scores()
-        mine = next((r for r in sc if r["code"] == m["code"]), {"att": 0, "quiz": 0, "pts": 0})
+        mine = next((r for r in sc if r["code"] == m["code"]),
+                    {"att": 0, "quiz": 0, "pts": 0, "chall": 0, "games": 0, "live": 0})
         rank = next((i + 1 for i, r in enumerate(sc) if r["code"] == m["code"]), "-")
         st.markdown('<div class="stat"><div><b>%d</b>πόντοι</div><div><b>%d</b>παρουσίες</div>'
                     '<div><b>%d</b>σωστά στο quiz</div><div><b>%s</b>θέση</div></div>' % (
@@ -1039,12 +1574,14 @@ with tabs[5]:
                      for n, ic, t in BADGES)
         bd += "".join('<div class="bdg%s"><span>%s</span>%s</div>' % ("" if mine["quiz"] >= n else " off", ic, H(t))
                       for n, ic, t in QUIZ_BADGES)
+        bd += "".join('<div class="bdg%s"><span>%s</span>%s</div>' % ("" if mine.get(k, 0) >= n else " off", ic, H(t))
+                      for k, n, ic, t in EXTRA_BADGES)
         st.markdown(bd, unsafe_allow_html=True)
         nxt = next(((n, t) for n, _, t in BADGES if mine["att"] < n), None)
         if nxt:
             st.progress(min(1.0, mine["att"] / nxt[0]), text="Ακόμα %d παρουσίες για «%s»" % (nxt[0] - mine["att"], nxt[1]))
         st.markdown("#### 🏆 Κατάταξη")
-        st.caption("10 πόντοι για κάθε παρουσία · 5 για κάθε σωστή απάντηση στο quiz")
+        st.caption("10 για κάθε παρουσία · 5 για σωστή απάντηση quiz · πόντοι από προκλήσεις, live quiz και παιχνίδια")
         for i, r in enumerate(sc[:10]):
             if r["pts"] <= 0:
                 break
@@ -1057,7 +1594,7 @@ with tabs[5]:
         st.info("Κάνε είσοδο για να δεις τους πόντους και τα παράσημά σου.")
 
 # ----------------------------------------------------------------- 🖼️ Φωτογραφίες
-with tabs[6]:
+with T_PHOTOS:
     st.subheader("Φωτογραφίες & βίντεο")
     if login_box("photos"):
         al = T("albums")
@@ -1105,8 +1642,40 @@ with tabs[6]:
     else:
         st.info("Οι φωτογραφίες φαίνονται μόνο στα μέλη.")
 
+# ----------------------------------------------------------------- 💬 Παρέα
+with T_PAREA:
+    m = member()
+    chs = active_challenges()
+    if len(chs):
+        for _, ch_ in chs.iterrows():
+            challenge_card(ch_, "parea")
+    st.subheader("🧱 Τοίχος μηνυμάτων")
+    wl = T("wall")
+    wl = wl[wl["approved"].map(yes).astype(bool)].sort_values("ts", ascending=False).head(30)
+    if not len(wl):
+        st.caption("Ακόμα άδειος - γράψε πρώτος!")
+    for _, w_ in wl.iterrows():
+        st.markdown('<div class="wall">%s<div class="w">— %s · %s</div></div>' % (
+            H(w_["text"]).replace("\n", "<br>"), H(w_["name"] or "ανώνυμα"), H(w_["ts"][:10])), unsafe_allow_html=True)
+    if m:
+        with st.form("wallf", clear_on_submit=True):
+            wt = st.text_area("Γράψε κάτι στον τοίχο (ευχή, ευχαριστώ, σκέψη...)", max_chars=300)
+            an_ = st.checkbox("Ανώνυμα")
+            if st.form_submit_button("Στείλε ✍️") and wt.strip():
+                add("wall", text=wt.strip(), name="" if an_ else m["name"], ts=datetime.now(TZ).isoformat()[:16], approved="")
+                st.success("Στάλθηκε! Θα εμφανιστεί μόλις το δει ο ομαδάρχης.")
+    else:
+        st.caption("Κάνε είσοδο για να γράψεις στον τοίχο.")
+    st.subheader("❓ Ρώτα ανώνυμα")
+    st.write("Μια απορία για την πίστη, τη ζωή ή το θέμα της συνάντησης; Ρώτα χωρίς όνομα - θα απαντηθεί στη συνάντηση.")
+    with st.form("qf", clear_on_submit=True):
+        qt = st.text_area("Η ερώτησή σου", max_chars=500)
+        if st.form_submit_button("Στείλε ❓") and qt.strip():
+            add("questions", text=qt.strip(), ts=datetime.now(TZ).isoformat()[:16], status="νέα")
+            st.success("Στάλθηκε ανώνυμα. Ευχαριστούμε!")
+
 # ----------------------------------------------------------------- 💡 Ιδέες
-with tabs[7]:
+with T_PAREA:
     st.subheader("Κουτί ιδεών")
     st.write("Έχεις ιδέα για δράση, εκδρομή ή θέμα συζήτησης; Γράψ' την εδώ - και ανώνυμα.")
     with st.form("idea", clear_on_submit=True):
@@ -1117,7 +1686,7 @@ with tabs[7]:
             st.success("Ευχαριστούμε! Η ιδέα σου στάλθηκε στους ομαδάρχες.")
 
 # ----------------------------------------------------------------- 📞 Τηλέφωνα
-with tabs[8]:
+with T_PHONES:
     st.subheader("Χρήσιμα τηλέφωνα")
     for _, c in T("contacts").iterrows():
         cc1, cc2 = st.columns([3, 1])
@@ -1129,7 +1698,7 @@ with tabs[8]:
     st.caption("Σε έκτακτη ανάγκη: 112")
 
 # ----------------------------------------------------------------- ⚙️ Διαχείριση
-with tabs[9]:
+with T_ADMIN:
     if not is_admin():
         st.subheader("Διαχείριση")
         with st.form("adm"):
@@ -1182,10 +1751,276 @@ with tabs[9]:
                     _read_cached.clear()
                     st.rerun()
 
-        sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "Ποιοι έρχονται", "Παρουσίες",
+        _pend = int((~T("wall")["approved"].map(yes).astype(bool)).sum()) + int((T("questions")["status"] == "νέα").sum())
+        sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "🎮 Ζωντανό quiz", "📍 Check-in",
+                                                "Ποιοι έρχονται", "Παρουσίες",
+                                                "💬 Έγκριση",
+                                                "🧩 Προκλήσεις & παιχνίδια", "🤝 Βάρδιες & Τι φέρνω", "⭐ Αξιολογήσεις",
                                                 "Ιδέες", "Ψηφοφορίες / Quiz", "Λόγος & γιορτές", "Μέλη & κωδικοί",
                                                 "Φωτογραφίες", "QR & μοίρασμα", "Επεξεργασία όλων"],
-                       horizontal=True)
+                       horizontal=True, key="adm_sec",
+                       format_func=lambda o: o + (" (%d)" % _pend if o == "💬 Έγκριση" and _pend else ""))
+
+        if sec == "🎮 Ζωντανό quiz":
+            L = live_state()
+            if not L["on"]:
+                st.markdown("Γράψε τις ερωτήσεις σε **σετ** (π.χ. «Χριστούγεννα»). Επιλογές χωρισμένες με **|** "
+                            "(2 έως 6) και στο *correct* η σωστή, ακριβώς όπως στις επιλογές.")
+                lq = st.data_editor(T("livequiz"), num_rows="dynamic", use_container_width=True, key="ed_lq",
+                                    column_config={"id": None})
+                if st.button("Αποθήκευση ερωτήσεων"):
+                    save_df("livequiz", lq)
+                    st.success("Αποθηκεύτηκε.")
+                sets = sorted(x for x in set(T("livequiz")["set"]) if x.strip())
+                if sets:
+                    c1_, c2_ = st.columns([2, 1])
+                    sset = c1_.selectbox("Σετ ερωτήσεων", sets)
+                    if c2_.button("▶️ Έναρξη παιχνιδιού", type="primary", use_container_width=True):
+                        qs = []
+                        for _, r in T("livequiz")[T("livequiz")["set"] == sset].iterrows():
+                            opts = [o.strip() for o in r["options"].split("|") if o.strip()][:6]
+                            if len(opts) >= 2:
+                                qs.append({"question": r["question"], "options": opts,
+                                           "correct": opts.index(r["correct"].strip()) if r["correct"].strip() in opts else -1})
+                        if qs:
+                            with L["lock"]:
+                                L.update({"on": True, "set": sset, "qs": qs, "i": 0, "phase": "question", "t0": time.time(),
+                                          "ans": {}, "score": {}, "names": {}, "last": {}, "saved": False})
+                            st.rerun()
+                        else:
+                            st.error("Το σετ δεν έχει έγκυρες ερωτήσεις.")
+                st.caption("Τα παιδιά παίζουν από την καρτέλα 🎮 Live στο κινητό τους. Αυτή τη σελίδα άνοιξέ τη "
+                           "στον υπολογιστή του προβολέα (F11 για πλήρη οθόνη).")
+            else:
+                @st.fragment(run_every=1)
+                def live_admin_panel():
+                    L = live_state()
+                    q = live_q(L)
+                    nans = len(L["ans"].get(L["i"], {}))
+                    players = len(L["names"])
+                    if L["phase"] == "question" and q:
+                        left = max(0, LIVE_LIMIT - int(time.time() - L["t0"]))
+                        opts_html = "".join('<div class="bar"><span class="l">%s %s</span></div>' % (
+                            SHAPES[k % len(SHAPES)], H(o)) for k, o in enumerate(q["options"]))
+                        st.markdown('<div class="proj"><span class="lvt">Ερώτηση %d/%d</span><div class="q">%s</div>%s'
+                                    '<div class="t">%d″</div><div>✋ %d απαντήσεις · 👥 %d παίκτες</div></div>' % (
+                                        L["i"] + 1, len(L["qs"]), H(q["question"]), opts_html, left, nans, players),
+                                    unsafe_allow_html=True)
+                        if st.button("✅ Δείξε τη σωστή απάντηση", type="primary", use_container_width=True):
+                            live_reveal(L)
+                            st.rerun(scope="fragment")
+                    elif L["phase"] == "reveal" and q:
+                        cnt = {}
+                        for _, (k, _el) in L["ans"].get(L["i"], {}).items():
+                            cnt[k] = cnt.get(k, 0) + 1
+                        mx = max([1] + list(cnt.values()))
+                        bars = "".join('<div class="bar%s"><span class="l">%s %s%s</span><span class="b" style="width:%d%%"></span>'
+                                       '<span class="n">%d</span></div>' % (
+                                           " ok" if k == q["correct"] else "", SHAPES[k % len(SHAPES)], H(o),
+                                           " ✅" if k == q["correct"] else "", int(50 * cnt.get(k, 0) / mx) + 2, cnt.get(k, 0))
+                                       for k, o in enumerate(q["options"]))
+                        lead = "".join('<div class="lb"><span class="r">%s</span>%s<span class="p">%d</span></div>' % (
+                            {0: "🥇", 1: "🥈", 2: "🥉"}.get(i, str(i + 1)), H(L["names"].get(c, "")), sc)
+                            for i, (c, sc) in enumerate(live_rank(L)[:5]))
+                        st.markdown('<div class="proj"><div class="q">%s</div>%s<h3>🏆 Κατάταξη</h3>%s</div>' % (
+                            H(q["question"]), bars, lead), unsafe_allow_html=True)
+                        if L["i"] + 1 < len(L["qs"]):
+                            if st.button("➡️ Επόμενη ερώτηση", type="primary", use_container_width=True):
+                                with L["lock"]:
+                                    L["i"] += 1
+                                    L["phase"] = "question"
+                                    L["t0"] = time.time()
+                                st.rerun(scope="fragment")
+                        elif st.button("🏁 Τέλος & πόντοι", type="primary", use_container_width=True):
+                            live_finish(L)
+                            st.rerun(scope="fragment")
+                    elif L["phase"] == "end":
+                        lead = "".join('<div class="lb"><span class="r">%s</span>%s<span class="p">%d</span></div>' % (
+                            {0: "🥇", 1: "🥈", 2: "🥉"}.get(i, str(i + 1)), H(L["names"].get(c, "")), sc)
+                            for i, (c, sc) in enumerate(live_rank(L)[:10]))
+                        st.markdown('<div class="proj"><div class="q">🏁 Συγχαρητήρια!</div>%s</div>' % lead,
+                                    unsafe_allow_html=True)
+                        st.caption("Οι πόντοι πέρασαν στα μέλη.")
+                    if st.button("⏹ Κλείσιμο παιχνιδιού"):
+                        if L["phase"] != "end" and any(L["ans"].values()):
+                            live_finish(L)
+                        with L["lock"]:
+                            L["on"] = False
+                            L["phase"] = "idle"
+                        st.rerun()
+
+                live_admin_panel()
+
+        if sec == "📍 Check-in":
+            st.caption("Δείξε τον κωδικό (ή το QR) στην οθόνη. Τα παιδιά κάνουν check-in από την Αρχική (ή σκανάροντας) "
+                       "και παίρνουν αυτόματα παρουσία + 10 πόντους. Ο κωδικός ισχύει μόνο σήμερα.")
+            ev_all = T("events")
+            ev_all["_d"] = ev_all["date"].map(pdate)
+            near = ev_all[ev_all["_d"].map(lambda d: d is not None and abs((d - today()).days) <= 1).astype(bool)]
+            pool = near if len(near) else ev_all.sort_values("date", ascending=False).head(10)
+            if not len(pool):
+                st.info("Φτιάξε πρώτα μια δράση.")
+            else:
+                labels = {r["id"]: "%s · %s" % (r["title"], nice_date(r["_d"])) for _, r in pool.iterrows()}
+                eid = st.selectbox("Δράση", list(labels), format_func=lambda k: labels[k])
+                ci = T("checkin")
+                cur_ci = ci[(ci["event_id"] == eid) & (ci["date"] == str(today()))]
+                if len(cur_ci):
+                    tok = cur_ci.iloc[-1]["token"]
+                else:
+                    tok = ""
+                    if st.button("🔑 Νέος κωδικός check-in για σήμερα", type="primary"):
+                        add("checkin", event_id=eid, token=str(random.randint(1000, 9999)), date=str(today()))
+                        st.rerun()
+                if tok:
+                    c1_, c2_ = st.columns([1, 1])
+                    c1_.markdown('<div class="proj"><div>Κωδικός check-in</div><div class="t" style="font-size:4rem">%s</div>'
+                                 '<div class="muted">Αρχική → «Κάνε check-in»</div></div>' % H(tok), unsafe_allow_html=True)
+                    url = app_url()
+                    if url:
+                        try:
+                            c2_.image(qr_png(url + "?checkin=" + tok), use_container_width=True)
+                        except Exception:
+                            c2_.caption("(Για QR βάλε APP_URL στα Secrets)")
+                    at_ = T("attendance")
+                    who = at_[at_["event_id"] == eid]
+                    st.markdown("**👥 Έχουν κάνει check-in: %d**" % len(who))
+                    st.caption(", ".join(who["name"]))
+                    if st.button("🔄 Ανανέωση λίστας"):
+                        _bump("attendance")
+                        st.rerun()
+
+        if sec.startswith("💬 Έγκριση"):
+            st.markdown("**🧱 Τοίχος - περιμένουν έγκριση**")
+            wl_all = T("wall")
+            pend = wl_all[~wl_all["approved"].map(yes).astype(bool)]
+            if not len(pend):
+                st.caption("Τίποτα για έγκριση.")
+            for _, w_ in pend.iterrows():
+                with st.container(border=True):
+                    st.write(w_["text"])
+                    st.caption("— %s · %s" % (w_["name"] or "ανώνυμα", w_["ts"]))
+                    c1_, c2_ = st.columns(2)
+                    if c1_.button("✅ Έγκριση", key="wa_" + w_["id"], use_container_width=True):
+                        wl_all.loc[wl_all["id"] == w_["id"], "approved"] = "ΝΑΙ"
+                        save_df("wall", wl_all)
+                        st.rerun()
+                    if c2_.button("🗑 Διαγραφή", key="wd_" + w_["id"], use_container_width=True):
+                        delete_where("wall", id=w_["id"])
+                        st.rerun()
+            appr = wl_all[wl_all["approved"].map(yes).astype(bool)]
+            if len(appr):
+                with st.expander("Εγκεκριμένα (%d)" % len(appr)):
+                    for _, w_ in appr.iterrows():
+                        c1_, c2_ = st.columns([5, 1])
+                        c1_.write("%s — _%s_" % (w_["text"], w_["name"] or "ανώνυμα"))
+                        if c2_.button("🗑", key="wdx_" + w_["id"]):
+                            delete_where("wall", id=w_["id"])
+                            st.rerun()
+            st.markdown("**❓ Ανώνυμες ερωτήσεις**")
+            qq = T("questions")
+            if not len(qq):
+                st.caption("Καμία ερώτηση.")
+            for _, q_ in qq.iloc[::-1].iterrows():
+                with st.container(border=True):
+                    st.write(("🆕 " if q_["status"] == "νέα" else "✔ ") + q_["text"])
+                    st.caption(q_["ts"])
+                    c1_, c2_ = st.columns(2)
+                    if q_["status"] == "νέα" and c1_.button("✔ Απαντήθηκε", key="qa_" + q_["id"], use_container_width=True):
+                        qq.loc[qq["id"] == q_["id"], "status"] = "απαντήθηκε"
+                        save_df("questions", qq)
+                        st.rerun()
+                    if c2_.button("🗑 Διαγραφή", key="qd_" + q_["id"], use_container_width=True):
+                        delete_where("questions", id=q_["id"])
+                        st.rerun()
+
+        if sec == "🧩 Προκλήσεις & παιχνίδια":
+            st.markdown("**🤝 Νέα πρόκληση της εβδομάδας**")
+            with st.form("nch", clear_on_submit=True):
+                t1 = st.text_input("Τίτλος *", placeholder="π.χ. Τηλεφώνησε σε έναν παππού ή γιαγιά")
+                tx = st.text_area("Περιγραφή")
+                c1_, c2_, c3_ = st.columns(3)
+                d1 = c1_.date_input("Από", value=today(), format="DD/MM/YYYY")
+                d2 = c2_.date_input("Μέχρι", value=today() + timedelta(days=6), format="DD/MM/YYYY")
+                pt = c3_.number_input("Πόντοι", 1, 50, 10)
+                if st.form_submit_button("Δημοσίευση", type="primary") and t1.strip():
+                    add("challenges", title=t1.strip(), text=tx.strip(), start=str(d1), end=str(d2), points=str(int(pt)))
+                    st.success("Δημοσιεύτηκε.")
+            cd_ = T("challdone")
+            for _, c_ in T("challenges").iloc[::-1].head(8).iterrows():
+                st.write("• **%s** (%s → %s): %d μέλη" % (c_["title"], c_["start"], c_["end"], int((cd_["ch_id"] == c_["id"]).sum())))
+            st.markdown("**🧩 Νέο παιχνίδι**")
+            with st.form("npz", clear_on_submit=True):
+                kind = st.radio("Είδος", ["anagram", "saint"], horizontal=True,
+                                format_func=lambda k: {"anagram": "🔤 Κρυπτόλεξο", "saint": "😇 Ποιος Άγιος"}[k])
+                ans_ = st.text_input("Απάντηση * (λέξη για κρυπτόλεξο / όνομα Αγίου)")
+                h1 = st.text_input("Βοήθεια / 1ο στοιχείο")
+                h2 = st.text_input("2ο στοιχείο (μόνο για Άγιο)")
+                h3 = st.text_input("3ο στοιχείο (μόνο για Άγιο)")
+                ex = st.text_input("Εξήγηση που φαίνεται στο τέλος")
+                if st.form_submit_button("Δημοσίευση", type="primary") and ans_.strip():
+                    add("puzzles", kind=kind, answer=ans_.strip(), hint1=h1.strip(), hint2=h2.strip(), hint3=h3.strip(),
+                        explain=ex.strip(), active="ΝΑΙ")
+                    st.success("Δημοσιεύτηκε στην καρτέλα 🧩.")
+            st.caption("Για να κρύψεις ένα παλιό παιχνίδι, γράψε ΟΧΙ στο active:")
+            pz_ = st.data_editor(T("puzzles"), num_rows="dynamic", use_container_width=True, key="ed_pz",
+                                 column_config={"id": None})
+            if st.button("Αποθήκευση παιχνιδιών"):
+                save_df("puzzles", pz_)
+                st.success("Αποθηκεύτηκε.")
+
+        if sec == "🤝 Βάρδιες & Τι φέρνω":
+            st.markdown("**🤝 Νέα βάρδια εθελοντισμού**")
+            with st.form("nsh", clear_on_submit=True):
+                t1 = st.text_input("Τίτλος *", placeholder="π.χ. Συσσίτιο")
+                c1_, c2_, c3_ = st.columns(3)
+                d1 = c1_.date_input("Ημερομηνία", value=today(), format="DD/MM/YYYY")
+                h1 = c2_.text_input("Ώρα", "10:00")
+                sl = c3_.number_input("Θέσεις", 1, 100, 5)
+                nt = st.text_input("Σημείωση")
+                if st.form_submit_button("Δημοσίευση", type="primary") and t1.strip():
+                    add("shifts", title=t1.strip(), date=str(d1), time=h1.strip(), slots=str(int(sl)), note=nt.strip())
+                    st.success("Δημοσιεύτηκε στην καρτέλα 🙋 Ομάδες.")
+            ss_ = T("shiftsign")
+            for _, sh_ in T("shifts").sort_values("date", ascending=False).head(8).iterrows():
+                who = ss_[ss_["shift_id"] == sh_["id"]]
+                st.write("• **%s** %s: %s" % (sh_["title"], sh_["date"], ", ".join(who["name"]) or "-"))
+            st.markdown("**🎒 Τι φέρνω (για μια δράση)**")
+            ev_all = T("events")
+            ev_all["_d"] = ev_all["date"].map(pdate)
+            ev_up = ev_all[ev_all["_d"].map(lambda d: d is not None and d >= today()).astype(bool)].sort_values("date")
+            if len(ev_up):
+                labels = {r["id"]: "%s · %s" % (r["title"], nice_date(r["_d"])) for _, r in ev_up.iterrows()}
+                eid = st.selectbox("Δράση ", list(labels), format_func=lambda k: labels[k])
+                with st.form("nbr", clear_on_submit=True):
+                    its = st.text_area("Τι χρειάζεται (ένα ανά γραμμή)", placeholder="Αναψυκτικά\nΠοτήρια\nΜπάλα")
+                    if st.form_submit_button("Προσθήκη") and its.strip():
+                        for line in its.splitlines():
+                            if line.strip():
+                                add("bring", event_id=eid, item=line.strip())
+                        st.success("Προστέθηκαν. Φαίνονται στην Αρχική, κάτω από τη δράση.")
+                br_ = T("bring")
+                for _, b_ in br_[br_["event_id"] == eid].iterrows():
+                    c1_, c2_ = st.columns([5, 1])
+                    c1_.write("• %s → %s" % (b_["item"], b_["name"] or "—"))
+                    if c2_.button("🗑", key="brd_" + b_["id"]):
+                        delete_where("bring", id=b_["id"])
+                        st.rerun()
+            else:
+                st.caption("Δεν υπάρχουν επόμενες δράσεις.")
+
+        if sec == "⭐ Αξιολογήσεις":
+            rt = T("ratings")
+            ev_all = T("events")
+            if not len(rt):
+                st.caption("Καμία αξιολόγηση ακόμα. Τα μέλη τις βλέπουν στην Αρχική έως 7 μέρες μετά από κάθε δράση.")
+            for eid_, grp in rt.groupby("event_id"):
+                stars = [int(x) for x in grp["stars"] if str(x).isdigit()]
+                avg = sum(stars) / len(stars) if stars else 0
+                with st.expander("%s · ⭐ %.1f (%d)" % (event_title(eid_), avg, len(stars))):
+                    for _, r in grp.iterrows():
+                        if r["comment"]:
+                            st.write("%s %s" % ("⭐" * int(r["stars"] or 0), r["comment"]))
 
         if sec == "Παρουσίες":
             st.caption("Σημείωσε ποιοι ήρθαν. Κάθε παρουσία δίνει 10 πόντους στο μέλος.")
@@ -1374,7 +2209,9 @@ with tabs[9]:
 
         elif sec == "Επεξεργασία όλων":
             names = {"events": "Δράσεις", "news": "Ανακοινώσεις", "program": "Πρόγραμμα Σαββάτου",
-                     "groups": "Υποομάδες", "albums": "Άλμπουμ φωτογραφιών", "contacts": "Τηλέφωνα"}
+                     "groups": "Υποομάδες", "albums": "Άλμπουμ φωτογραφιών", "contacts": "Τηλέφωνα",
+                     "shifts": "Βάρδιες", "challenges": "Προκλήσεις", "puzzles": "Παιχνίδια",
+                     "livequiz": "Ερωτήσεις live quiz", "bring": "Τι φέρνω", "bonus": "Μπόνους πόντοι"}
             tb = st.selectbox("Πίνακας", list(names), format_func=lambda k: names[k])
             hints = {"events": "Ημερομηνία σε μορφή 2026-12-20, ώρα 11:00.",
                      "news": "pinned = ΝΑΙ για καρφιτσωμένη · until = μέχρι πότε φαίνεται (2026-12-31).",
