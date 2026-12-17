@@ -692,8 +692,20 @@ def join_box(where):
                 st.rerun()
 
 
+ADMIN_IDLE = 30 * 60   # αυτόματη έξοδος διαχειριστή μετά από 30′ χωρίς κίνηση
+
+
 def is_admin():
-    return st.session_state.get("admin", False)
+    if not st.session_state.get("admin", False):
+        return False
+    t = st.session_state.get("admin_t", 0)
+    if time.time() - t > ADMIN_IDLE:   # π.χ. ξεχάστηκε ανοιχτό στο laptop του προβολέα
+        st.session_state["admin"] = False
+        return False
+    if not st.session_state.get("_admin_seen_run"):
+        st.session_state["admin_t"] = time.time()
+        st.session_state["_admin_seen_run"] = True
+    return True
 
 
 # ======================================================================= εμφάνιση
@@ -979,7 +991,15 @@ def scores():
         na = int((at["member"] == c).sum())
         nq = int(((an["member"] == c) & (an["correct"] == "1")).sum())
         mb = bo[bo["member"] == c]
-        nb = sum(int(x) for x in mb["points"] if str(x).strip().lstrip("-").isdigit())
+        nb, wk = 0, {}
+        for _, x in mb.iterrows():
+            v = int(x["points"]) if str(x["points"]).strip().lstrip("-").isdigit() else 0
+            if x["reason"] in GAME_REASONS:   # παιχνίδια: έως GAME_WEEK_CAP πόντους την εβδομάδα
+                d_ = pdate(x["ts"])
+                k_ = d_.isocalendar()[:2] if d_ else ("?",)
+                v = max(0, min(v, GAME_WEEK_CAP - wk.get(k_, 0)))
+                wk[k_] = wk.get(k_, 0) + v
+            nb += v
         mine_ch = cd[cd["member"] == c]
         nc = len(mine_ch)
         pc = sum(chp.get(x, 10) for x in mine_ch["ch_id"])
@@ -988,6 +1008,10 @@ def scores():
         rows.append({"code": c, "name": m["name"], "att": na, "quiz": nq, "chall": nc, "games": ng, "live": nl,
                      "pts": na * 10 + nq * 5 + nb + pc})
     return sorted(rows, key=lambda r: -r["pts"])
+
+
+GAME_REASONS = ("κρυπτόλεξο", "Άγιος")
+GAME_WEEK_CAP = 30
 
 
 def give_bonus(m, pts, reason, ref):
@@ -1496,6 +1520,7 @@ def already_played(pid):
 
 
 # ======================================================================= καρτέλες
+st.session_state["_admin_seen_run"] = False   # κάθε πλήρες «τρέξιμο» (=κίνηση χρήστη) ανανεώνει τον χρόνο διαχειριστή
 tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🎮 Live", "🧩 Παιχνίδια", "💬 Παρέα", "🙋 Ομάδες",
                 "🗳️ Ψηφοφορία", "🏅 Εγώ", "🖼️ Φωτογραφίες", "📞 Τηλέφωνα", "⚙️"])
 (T_HOME, T_CAL, T_LIVE, T_GAMES, T_PAREA, T_GROUPS, T_POLLS, T_ME, T_PHOTOS, T_PHONES, T_ADMIN) = tabs
@@ -2129,6 +2154,7 @@ with T_ADMIN:
                 elif pw == ADMIN_PASSWORD:
                     clear_fails(kad)
                     st.session_state["admin"] = True
+                    st.session_state["admin_t"] = time.time()
                     st.rerun()
                 else:
                     add_fail(kad, "admin:ALL")
@@ -2473,9 +2499,23 @@ with T_ADMIN:
                         save_df("checkin", full_)
                         st.rerun()
                     at_ = T("attendance")
-                    who = at_[at_["event_id"] == eid]
-                    st.markdown("**👥 Έχουν κάνει check-in: %d**" % len(who))
-                    st.caption(", ".join(who["name"]))
+                    who = at_[at_["event_id"] == eid].drop_duplicates("member")
+                    rs_ = T("rsvps")
+                    said = set(rs_[rs_["event_id"] == eid]["member"])
+                    c1_, c2_ = st.columns([2, 1])
+                    c1_.markdown("**👥 Έχουν κάνει check-in: %d**" % len(who))
+                    heads = c2_.number_input("🧮 Μέτρησα παιδιά", 0, 500, 0, key="heads_" + eid,
+                                             help="Μέτρησε κεφάλια στην αίθουσα. Αν τα check-in είναι περισσότερα, κάποιος κλέβει.")
+                    if heads and len(who) > heads:
+                        st.error("⚠️ %d check-in αλλά μετρήθηκαν %d παιδιά - %d παραπάνω! Δες ποιος λείπει από την αίθουσα "
+                                 "και σβήσ' τον με το 🗑." % (len(who), heads, len(who) - heads))
+                    st.caption("⚠️ = δεν είχε πει «θα έρθω» (δεν σημαίνει απαραίτητα κάτι - απλώς ρίξε μια ματιά).")
+                    for _, w_ in who.sort_values("ts").iterrows():
+                        c1_, c2_ = st.columns([5, 1])
+                        c1_.write("%s %s · %s" % ("✅" if w_["member"] in said else "⚠️", w_["name"], str(w_["ts"])[11:16] or "-"))
+                        if c2_.button("🗑", key="cidel_" + w_["id"], help="Δεν είναι εδώ - σβήσε το check-in"):
+                            delete_where("attendance", id=w_["id"])
+                            st.rerun()
                     if st.button("🔄 Ανανέωση λίστας"):
                         _bump("attendance")
                         st.rerun()
