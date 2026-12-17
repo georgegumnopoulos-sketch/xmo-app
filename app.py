@@ -82,6 +82,9 @@ TABLES = {
     "bring":    ["id", "event_id", "item", "member", "name"],
     "livequiz": ["id", "set", "question", "options", "correct"],
     "puzzles":  ["id", "kind", "answer", "hint1", "hint2", "hint3", "explain", "active"],
+    "mission":  ["id", "title", "unit", "goal", "start", "end", "reward"],
+    "milestones": ["id", "at", "title"],
+    "roles":    ["id", "role", "name", "until"],
 }
 
 
@@ -662,6 +665,31 @@ h2, h3{font-weight:800 !important;letter-spacing:-.3px}
 [class*="st-key-rx"] [data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important;gap:6px}
 [class*="st-key-rx"] [data-testid="stColumn"], [class*="st-key-rx"] [data-testid="column"]{min-width:0 !important;width:auto !important;flex:0 0 auto !important}
 [class*="st-key-rx"] button{min-height:34px !important;padding:2px 12px !important;border-radius:999px !important}
+.mis{background:linear-gradient(135deg,#1a2a45,#0f1b2e);border:2px solid #f2b632;border-radius:20px;padding:18px 18px 14px;margin:6px 0 14px;
+  box-shadow:0 8px 24px rgba(242,182,50,.12)}
+.mis .h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.mis .tt{font-size:1.35rem;font-weight:800;color:#fff}
+.mis .tt span{color:#f2c14e}
+.mis .dl{color:#8b96a8;font-size:.85rem}
+.mis .num{font-size:2.1rem;font-weight:800;color:#f2c14e;line-height:1;margin:10px 0 2px}
+.mis .num small{font-size:1rem;color:#cfd6e2;font-weight:600}
+.track{position:relative;height:22px;border-radius:999px;background:#0b1320;border:1px solid #2a3344;margin:22px 0 30px}
+.track .fill{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:linear-gradient(90deg,#2f7dd1,#4cbf8a,#f2b632);
+  transition:width 1s ease;min-width:22px}
+.track .bus{position:absolute;top:-24px;font-size:1.5rem;transform:translateX(-60%)}
+.track .goal{position:absolute;right:-6px;top:-26px;font-size:1.5rem}
+.track .ms{position:absolute;top:-6px;bottom:-6px;width:2px;background:#f2c14e}
+.track .ms.done{background:#4cbf8a}
+.track .ms i{position:absolute;top:30px;left:50%;transform:translateX(-50%);font-style:normal;font-size:.68rem;color:#cfd6e2;white-space:nowrap}
+.mis .nx{color:#9de0bd;font-weight:600;margin-top:2px}
+.teams{margin-top:10px}
+.team{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:.88rem}
+.team .n{flex:0 0 34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team .b{flex:1;height:10px;border-radius:99px;background:#0b1320;overflow:hidden}
+.team .b i{display:block;height:100%;background:#2f7dd1;border-radius:99px}
+.team .v{flex:0 0 40px;text-align:right;font-weight:700;color:#f2c14e}
+.roles{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.roles span{background:#1b2230;border:1px solid #2a3344;border-radius:999px;padding:3px 10px;font-size:.82rem}
 .stat{display:flex;gap:10px;flex-wrap:wrap}
 .stat div{flex:1;min-width:110px;background:#171d28;border:1px solid #263042;border-radius:14px;padding:12px;text-align:center}
 .stat b{display:block;font-size:1.6rem;color:#f2c14e}
@@ -888,6 +916,128 @@ def seed_extras_once():
 
 seed_extras_once()
 
+
+@st.cache_resource
+def seed_mission_once():
+    with _LOCK:
+        if not len(T("mission")):
+            t0 = today()
+            end = date(t0.year + (1 if t0.month >= 7 else 0), 6, 30)
+            add("mission", title="Πάμε μαζί!", unit="βήματα", goal="1000", start=str(t0), end=str(end),
+                reward="Εκδρομή! 🚌")
+    return True
+
+
+seed_mission_once()
+
+
+def mission():
+    ms = T("mission")
+    if not len(ms):
+        return None
+    r = ms.iloc[-1].to_dict()
+    r["_s"] = pdate(r["start"]) or date(2000, 1, 1)
+    r["_e"] = pdate(r["end"]) or date(2100, 1, 1)
+    r["_g"] = int(r["goal"]) if str(r["goal"]).strip().isdigit() else 1000
+    return r
+
+
+def mission_acts(ms):
+    """Τα «βήματα»: κάθε παρουσία, πρόκληση, βάρδια και «το φέρνω εγώ» (μέσα στην περίοδο της αποστολής).
+    Επιστρέφει {κωδικός μέλους: πλήθος} και ανάλυση ανά είδος."""
+    s_, e_ = ms["_s"], min(ms["_e"], today())
+    per, kinds = {}, {"παρουσίες": 0, "καλές πράξεις": 0, "βάρδιες εθελοντισμού": 0, "«το φέρνω εγώ»": 0}
+    ev_ = T("events")
+    evd = {r["id"]: pdate(r["date"]) for _, r in ev_.iterrows()}
+
+    def inside(d):
+        return d is not None and s_ <= d <= e_
+
+    def bump(code, kind):
+        per[code] = per.get(code, 0) + 1
+        kinds[kind] += 1
+    for _, r in T("attendance").iterrows():
+        if inside(evd.get(r["event_id"])):
+            bump(r["member"], "παρουσίες")
+    for _, r in T("challdone").iterrows():
+        if inside(pdate(r["ts"])):
+            bump(r["member"], "καλές πράξεις")
+    shd = {r["id"]: pdate(r["date"]) for _, r in T("shifts").iterrows()}
+    for _, r in T("shiftsign").iterrows():
+        if inside(shd.get(r["shift_id"])):
+            bump(r["member"], "βάρδιες εθελοντισμού")
+    for _, r in T("bring").iterrows():
+        if r["member"] and inside(evd.get(r["event_id"])):
+            bump(r["member"], "«το φέρνω εγώ»")
+    return per, kinds
+
+
+def fmt_n(n):
+    return "{:,}".format(int(n)).replace(",", ".")
+
+
+def mission_card():
+    ms = mission()
+    if not ms:
+        return
+    per, kinds = mission_acts(ms)
+    total = sum(per.values())
+    goal = max(1, ms["_g"])
+    pct = min(100.0, 100.0 * total / goal)
+    mls = []
+    for _, r in T("milestones").iterrows():
+        if str(r["at"]).strip().isdigit() and 0 < int(r["at"]) < goal:
+            mls.append((int(r["at"]), r["title"]))
+    mls.sort()
+    ticks = "".join('<span class="ms%s" style="left:%.1f%%"><i>%s</i></span>' % (
+        " done" if total >= a else "", 100.0 * a / goal, H(fmt_n(a))) for a, _ in mls)
+    nxt = next(((a, t) for a, t in mls if total < a), None)
+    if total >= goal:
+        nx = "🎉 ΤΑ ΚΑΤΑΦΕΡΑΜΕ! %s" % H(ms["reward"])
+    elif nxt:
+        nx = "Ακόμα <b>%s</b> %s για: %s" % (fmt_n(nxt[0] - total), H(ms["unit"]), H(nxt[1]))
+    else:
+        nx = "Ακόμα <b>%s</b> %s για: %s" % (fmt_n(goal - total), H(ms["unit"]), H(ms["reward"]))
+    days = (ms["_e"] - today()).days
+    # ομάδες
+    mem = T("members")
+    team_of = {r["code"]: (r["team"].strip() or "") for _, r in mem.iterrows()}
+    tt = {}
+    for c, n in per.items():
+        t = team_of.get(c, "")
+        if t:
+            tt[t] = tt.get(t, 0) + n
+    teams = ""
+    if len(tt) >= 2:
+        mx = max(tt.values()) or 1
+        teams = '<div class="teams">' + "".join(
+            '<div class="team"><span class="n">%s</span><span class="b"><i style="width:%d%%"></i></span><span class="v">%s</span></div>' % (
+                H(t), int(100 * v / mx), fmt_n(v)) for t, v in sorted(tt.items(), key=lambda kv: -kv[1])) + "</div>"
+    # ρόλοι του μήνα
+    ro = T("roles")
+    ro = ro[ro["until"].map(lambda u: pdate(u) is None or pdate(u) >= today()).astype(bool)] if len(ro) else ro
+    roles = ""
+    if len(ro):
+        roles = '<div class="roles">' + "".join("<span>%s: <b>%s</b></span>" % (H(r["role"]), H(r["name"]))
+                                                for _, r in ro.iterrows()) + "</div>"
+    st.markdown(
+        '<div class="mis"><div class="h"><div class="tt">🎯 %s <span>%s</span></div><div class="dl">%s</div></div>'
+        '<div class="num">%s <small>/ %s %s</small></div><div class="dl">🏁 Στο τέλος: %s</div>'
+        '<div class="track"><div class="fill" style="width:%.1f%%"></div><span class="bus" style="left:%.1f%%">🚌</span>'
+        '%s<span class="goal">🏁</span></div><div class="nx">%s</div>%s%s</div>' % (
+            H(ms["title"]), "", ("έως %s · %d μέρες ακόμα" % (nice_date(ms["_e"]).split(" ", 1)[1], days)) if days >= 0 else "",
+            fmt_n(total), fmt_n(goal), H(ms["unit"]), H(ms["reward"]),
+            pct, max(2.0, pct), ticks, nx, teams, roles), unsafe_allow_html=True)
+    # γιορτή όταν περνάμε ένα σκαλοπάτι (μία φορά ανά επίσκεψη)
+    passed = sum(1 for a, _ in mls if total >= a) + (1 if total >= goal else 0)
+    if passed > st.session_state.get("mis_seen", passed):
+        st.balloons()
+        st.toast("🎉 Νέο σκαλοπάτι στην αποστολή!")
+    st.session_state["mis_seen"] = passed
+    with st.expander("📣 Τι κάναμε μαζί μέχρι τώρα"):
+        st.markdown("".join("- **%s** %s\n" % (fmt_n(v), k) for k, v in kinds.items()))
+        st.caption("Κάθε παρουσία, καλή πράξη, βάρδια και «το φέρνω εγώ» είναι ένα βήμα πιο κοντά.")
+
 # αυτόματη είσοδος από τη διεύθυνση (?m=κωδικός) - π.χ. όταν ανοίγει από το εικονίδιο της αρχικής οθόνης
 if not member():
     try:
@@ -1111,6 +1261,7 @@ tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🎮 Live", "
 
 # ----------------------------------------------------------------- 🏠 Αρχική
 with T_HOME:
+    mission_card()
     # 📍 check-in με τον κωδικό της οθόνης
     if member():
         _ci = T("checkin")
@@ -1752,7 +1903,7 @@ with T_ADMIN:
                     st.rerun()
 
         _pend = int((~T("wall")["approved"].map(yes).astype(bool)).sum()) + int((T("questions")["status"] == "νέα").sum())
-        sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "🎮 Ζωντανό quiz", "📍 Check-in",
+        sec = st.radio("Τι θέλεις να κάνεις;", ["🎯 Αποστολή", "Νέα δράση", "Νέα ανακοίνωση", "🎮 Ζωντανό quiz", "📍 Check-in",
                                                 "Ποιοι έρχονται", "Παρουσίες",
                                                 "💬 Έγκριση",
                                                 "🧩 Προκλήσεις & παιχνίδια", "🤝 Βάρδιες & Τι φέρνω", "⭐ Αξιολογήσεις",
@@ -1760,6 +1911,47 @@ with T_ADMIN:
                                                 "Φωτογραφίες", "QR & μοίρασμα", "Επεξεργασία όλων"],
                        horizontal=True, key="adm_sec",
                        format_func=lambda o: o + (" (%d)" % _pend if o == "💬 Έγκριση" and _pend else ""))
+
+        if sec == "🎯 Αποστολή":
+            ms = mission() or {}
+            st.markdown("Ο **κοινός στόχος** της χρονιάς. Κάθε παρουσία, καλή πράξη (πρόκληση), βάρδια και «το φέρνω εγώ» "
+                        "μετράει ένα βήμα. Τα σκαλοπάτια φαίνονται πάνω στη μπάρα στην Αρχική.")
+            with st.form("misf"):
+                c1_, c2_ = st.columns(2)
+                t1 = c1_.text_input("Όνομα αποστολής", ms.get("title", "Πάμε μαζί!"))
+                un = c2_.text_input("Μονάδα", ms.get("unit", "βήματα"))
+                c1_, c2_, c3_ = st.columns(3)
+                gl = c1_.number_input("Στόχος", 10, 100000, int(ms.get("_g", 1000)), step=50)
+                d1 = c2_.date_input("Από", value=ms.get("_s", today()), format="DD/MM/YYYY")
+                d2 = c3_.date_input("Μέχρι", value=ms.get("_e", today() + timedelta(days=180)), format="DD/MM/YYYY")
+                rw = st.text_input("Το μεγάλο δώρο στο τέλος", ms.get("reward", "Εκδρομή! 🚌"))
+                if st.form_submit_button("Αποθήκευση", type="primary"):
+                    save_df("mission", pd.DataFrame([{"id": ms.get("id", ""), "title": t1.strip(), "unit": un.strip(),
+                                                      "goal": str(int(gl)), "start": str(d1), "end": str(d2),
+                                                      "reward": rw.strip()}], columns=TABLES["mission"]))
+                    st.success("Αποθηκεύτηκε.")
+            if ms:
+                per_, kinds_ = mission_acts(mission())
+                st.info("Μέχρι τώρα: **%s** %s (%s)." % (fmt_n(sum(per_.values())), ms.get("unit", ""),
+                                                          ", ".join("%s %s" % (fmt_n(v), k) for k, v in kinds_.items())))
+                st.caption("Μέσος ρυθμός που χρειάζεται: περίπου %d %s την εβδομάδα για να φτάσετε τον στόχο στην ώρα του." % (
+                    max(0, int((mission()["_g"] - sum(per_.values())) / max(1, ((mission()["_e"] - today()).days / 7)))),
+                    ms.get("unit", "")))
+            st.markdown("**🪜 Σκαλοπάτια** (στη στήλη *at* ο αριθμός, στο *title* τι ξεκλειδώνει - π.χ. `250` · `Βραδιά ταινίας με πίτσα`)")
+            mle = st.data_editor(T("milestones"), num_rows="dynamic", use_container_width=True, key="ed_ml",
+                                 column_config={"id": None})
+            if st.button("Αποθήκευση σκαλοπατιών"):
+                save_df("milestones", mle)
+                st.success("Αποθηκεύτηκε.")
+            st.markdown("**🙋 Ρόλοι του μήνα** (φαίνονται στην Αρχική · *until* = μέχρι πότε, π.χ. 2027-01-31)")
+            st.caption("Ιδέες: 📸 Φωτογράφος του μήνα · 🧩 Γράφει το quiz · 📰 Ρεπόρτερ · 🎵 Υπεύθυνος μουσικής · 🤝 Υποδοχή νέων μελών")
+            roe = st.data_editor(T("roles"), num_rows="dynamic", use_container_width=True, key="ed_roles",
+                                 column_config={"id": None})
+            if st.button("Αποθήκευση ρόλων"):
+                save_df("roles", roe)
+                st.success("Αποθηκεύτηκε.")
+            st.caption("Οι μπάρες ανά ομάδα εμφανίζονται όταν τα μέλη έχουν συμπληρωμένη «Ομάδα» (⚙️ → Μέλη & κωδικοί) "
+                       "και υπάρχουν τουλάχιστον 2 ομάδες.")
 
         if sec == "🎮 Ζωντανό quiz":
             L = live_state()
