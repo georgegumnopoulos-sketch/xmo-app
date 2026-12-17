@@ -284,7 +284,7 @@ def login_box(where):
         ok = st.form_submit_button("Είσοδος")
     if ok:
         mem = T("members")
-        row = mem[(mem["code"].str.strip() == code.strip()) & mem["active"].map(lambda v: v == "" or yes(v))]
+        row = mem[(mem["code"].str.strip() == code.strip()) & mem["active"].map(lambda v: v == "" or yes(v)).astype(bool)]
         if code.strip() and len(row):
             st.session_state["member"] = {"code": row.iloc[0]["code"], "name": row.iloc[0]["name"],
                                           "team": row.iloc[0]["team"]}
@@ -613,7 +613,7 @@ tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🙋 Υποο
 with tabs[0]:
     ev = T("events")
     ev["_d"] = ev["date"].map(pdate)
-    up = ev[ev["_d"].map(lambda d: d is not None and d >= today())].sort_values(["_d", "time"])
+    up = ev[ev["_d"].map(lambda d: d is not None and d >= today()).astype(bool)].sort_values(["_d", "time"])
     if len(up):
         e = up.iloc[0]
         dd = e["_d"]
@@ -662,7 +662,7 @@ with tabs[0]:
     fe = feasts_on(today())
     wd = T("words")
     wd["_d"] = wd["date"].map(pdate)
-    wd = wd[wd["_d"].map(lambda d: d is not None and d <= today())].sort_values("date", ascending=False)
+    wd = wd[wd["_d"].map(lambda d: d is not None and d <= today()).astype(bool)].sort_values("date", ascending=False)
     if fe or len(wd):
         html_ = '<div class="card">'
         if fe:
@@ -722,7 +722,7 @@ with tabs[1]:
     if n3.button("▶", key="caln", use_container_width=True):
         st.session_state["cal_ym"] = (yy + 1, 1) if mm == 12 else (yy, mm + 1)
         st.rerun()
-    evm = ev[ev["_d"].map(lambda d: d is not None and d.year == yy and d.month == mm)].sort_values("date")
+    evm = ev[ev["_d"].map(lambda d: d is not None and d.year == yy and d.month == mm).astype(bool)].sort_values("date")
     byday = {}
     for _, e_ in evm.iterrows():
         byday.setdefault(e_["_d"].day, []).append(e_["title"])
@@ -794,7 +794,7 @@ with tabs[2]:
 with tabs[3]:
     st.subheader("Ψηφοφορία")
     polls = T("polls")
-    polls = polls[polls["active"].map(yes)]
+    polls = polls[polls["active"].map(yes).astype(bool)]
     if not len(polls):
         st.caption("Δεν υπάρχει ενεργή ψηφοφορία.")
     elif not login_box("poll"):
@@ -824,7 +824,7 @@ with tabs[3]:
 with tabs[4]:
     st.subheader("Ερώτηση της εβδομάδας")
     qz = T("quiz")
-    qz = qz[qz["active"].map(yes)]
+    qz = qz[qz["active"].map(yes).astype(bool)]
     if not len(qz):
         st.caption("Δεν υπάρχει ερώτηση αυτή τη στιγμή.")
     for _, q in qz.iterrows():
@@ -963,7 +963,7 @@ with tabs[9]:
             st.caption("Σημείωσε ποιοι ήρθαν. Κάθε παρουσία δίνει 10 πόντους στο μέλος.")
             ev_all = T("events")
             ev_all["_d"] = ev_all["date"].map(pdate)
-            ev_all = ev_all[ev_all["_d"].map(lambda d: d is not None and d <= today() + timedelta(days=1))]
+            ev_all = ev_all[ev_all["_d"].map(lambda d: d is not None and d <= today() + timedelta(days=1)).astype(bool)]
             ev_all = ev_all.sort_values("date", ascending=False)
             if not len(ev_all):
                 st.info("Δεν υπάρχουν δράσεις που έγιναν.")
@@ -971,7 +971,7 @@ with tabs[9]:
                 labels = {r["id"]: "%s · %s" % (r["title"], nice_date(r["_d"])) for _, r in ev_all.iterrows()}
                 eid = st.selectbox("Δράση", list(labels), format_func=lambda k: labels[k])
                 mem = T("members")
-                mem = mem[mem["active"].map(lambda v: v == "" or yes(v))]
+                mem = mem[mem["active"].map(lambda v: v == "" or yes(v)).astype(bool)]
                 names = {r["code"]: r["name"] for _, r in mem.iterrows()}
                 at = T("attendance")
                 cur_ = list(at[at["event_id"] == eid]["member"])
