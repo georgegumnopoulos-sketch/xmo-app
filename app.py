@@ -233,6 +233,11 @@ def drive_image(file_id):
     """Κατεβάζει τη φωτογραφία και τη μικραίνει (για να φορτώνει γρήγορα στο κινητό)."""
     import io
     from PIL import Image, ImageOps
+    try:                                   # φωτογραφίες iPhone (.HEIC)
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+    except Exception:
+        pass
     r = drive_session().get("https://www.googleapis.com/drive/v3/files/%s" % file_id,
                             params={"alt": "media", "supportsAllDrives": "true"}, timeout=60)
     r.raise_for_status()
