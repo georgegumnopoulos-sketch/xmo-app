@@ -3,3 +3,5 @@ pandas
 gspread>=6.0
 google-auth
 qrcode[pil]
+pillow-heif
+
