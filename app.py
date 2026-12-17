@@ -185,9 +185,22 @@ class SheetStore:
         return self._ws[table]
 
     def read(self, table):
-        vals = _retry(self.ws(table).get_all_values)
+        w = self.ws(table)
+        vals = _retry(w.get_all_values)
+        cols = TABLES[table]
         if not vals:
+            try:  # κενή σελίδα (π.χ. φτιάχτηκε με το χέρι) → βάζω τις επικεφαλίδες
+                _retry(w.update, [cols], "A1")
+            except Exception:  # noqa
+                pass
             return []
+        if "id" in cols and "id" not in vals[0]:
+            # λείπει η γραμμή επικεφαλίδων → τη βάζω πάνω-πάνω και κρατάω όλες τις γραμμές ως δεδομένα
+            try:
+                _retry(w.insert_row, cols, 1)
+            except Exception:  # noqa
+                pass
+            vals = [cols] + vals
         head = vals[0]
         return [dict(zip(head, r + [""] * (len(head) - len(r)))) for r in vals[1:] if any(c.strip() for c in r)]
 
@@ -952,9 +965,17 @@ except Exception:  # noqa – αν το Google αργεί, θα ξαναδοκι
 
 def mission():
     ms = T("mission")
-    if not len(ms):
-        return None
-    r = ms.iloc[-1].to_dict()
+    if len(ms):
+        r = ms.iloc[-1].to_dict()
+    else:  # δεν έχει αποθηκευτεί ακόμα → προεπιλογή, ώστε η κάρτα να φαίνεται πάντα
+        t0 = today()
+        r = {"id": "", "title": "Πάμε μαζί!", "unit": "βήματα", "goal": "1000",
+             "start": "%d-09-01" % (t0.year - (0 if t0.month >= 7 else 1)),
+             "end": "%d-06-30" % (t0.year + (1 if t0.month >= 7 else 0)), "reward": "Εκδρομή! 🚌"}
+    r = {k: (v if str(v).strip() else "") for k, v in r.items()}
+    r["title"] = r.get("title") or "Πάμε μαζί!"
+    r["unit"] = r.get("unit") or "βήματα"
+    r["reward"] = r.get("reward") or "Εκδρομή! 🚌"
     r["_s"] = pdate(r["start"]) or date(2000, 1, 1)
     r["_e"] = pdate(r["end"]) or date(2100, 1, 1)
     r["_g"] = int(r["goal"]) if str(r["goal"]).strip().isdigit() else 1000
