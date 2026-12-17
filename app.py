@@ -25,7 +25,7 @@ TZ = ZoneInfo("Europe/Athens")
 LOCAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 LOGO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
 
-st.set_page_config(page_title=APP_TITLE, page_icon="✝️", layout="centered",
+st.set_page_config(page_title=APP_TITLE, page_icon=(LOGO if os.path.exists(LOGO) else "✝️"), layout="centered",
                    initial_sidebar_state="collapsed")
 
 MONTHS = ["Ιανουαρίου", "Φεβρουαρίου", "Μαρτίου", "Απριλίου", "Μαΐου", "Ιουνίου", "Ιουλίου",
@@ -48,6 +48,10 @@ TABLES = {
     "members":  ["code", "name", "team", "active"],
     "rsvps":    ["id", "event_id", "member", "name", "ts"],
     "ideas":    ["id", "text", "name", "ts", "done"],
+    "attendance": ["id", "event_id", "member", "name"],
+    "answers":  ["id", "quiz_id", "member", "correct", "ts"],
+    "words":    ["id", "date", "text", "source"],
+    "feasts":   ["id", "day", "text"],
 }
 
 
@@ -303,11 +307,31 @@ def H(x):
     return _html.escape(str(x))
 
 
+LOGO_SVG = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>
+<defs><radialGradient id='g' cx='50%' cy='40%' r='60%'><stop offset='0' stop-color='#ffe29a'/><stop offset='1' stop-color='#f2b632'/></radialGradient></defs>
+<circle cx='50' cy='50' r='48' fill='#0f2f5c' stroke='url(#g)' stroke-width='4'/>
+<g stroke='#f2b632' stroke-width='2' opacity='.55'>
+<line x1='50' y1='10' x2='50' y2='20'/><line x1='22' y1='22' x2='29' y2='29'/><line x1='78' y1='22' x2='71' y2='29'/>
+<line x1='12' y1='48' x2='22' y2='48'/><line x1='88' y1='48' x2='78' y2='48'/></g>
+<g fill='url(#g)'><rect x='46' y='22' width='8' height='44' rx='2'/><rect x='33' y='33' width='34' height='8' rx='2'/>
+<rect x='38' y='25' width='24' height='5' rx='2'/><rect x='37' y='52' width='26' height='5' rx='2' transform='rotate(-18 50 54)'/></g>
+<text x='50' y='86' text-anchor='middle' font-family='Arial' font-weight='800' font-size='14' fill='#ffffff' letter-spacing='2'>ΧΜΟ</text></svg>"""
+
+HERO_BG = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 220' preserveAspectRatio='xMidYMax slice'>
+<circle cx='640' cy='150' r='70' fill='#f2b632' opacity='.22'/><circle cx='640' cy='150' r='42' fill='#f2b632' opacity='.30'/>
+<path d='M0 190 L90 120 L150 160 L250 70 L330 140 L400 100 L470 150 L560 80 L650 150 L720 110 L800 150 L800 220 L0 220Z' fill='#0b2447' opacity='.55'/>
+<path d='M0 205 L120 160 L210 190 L320 140 L430 185 L540 150 L640 190 L740 160 L800 180 L800 220 L0 220Z' fill='#081a33' opacity='.7'/></svg>"""
+
+
+def svg_uri(svg):
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode()
+
+
 def logo_html():
     if os.path.exists(LOGO):
         with open(LOGO, "rb") as f:
             return '<img src="data:image/png;base64,%s">' % base64.b64encode(f.read()).decode()
-    return "<span>☦</span>"
+    return '<img src="%s">' % svg_uri(LOGO_SVG)
 
 
 st.markdown("""
@@ -378,17 +402,168 @@ header[data-testid="stHeader"]{background:transparent;height:0}
 h2, h3{font-weight:800 !important;letter-spacing:-.3px}
 [data-testid="stExpander"]{border-radius:14px;border-color:#263042}
 .foot{text-align:center;color:#6c778a;font-size:.85rem;margin-top:32px}
+@keyframes up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.card,.hero{animation:up .45s ease both}
+.hero{background-size:cover !important}
+.hero .lg{background:transparent;border:none;flex-basis:84px;height:84px}
+.hero .lg img{border-radius:50%;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.today{display:flex;gap:12px;align-items:flex-start}
+.today .ic{font-size:1.6rem}
+.verse{font-style:italic;font-size:1.05rem;line-height:1.5}
+.verse .src{font-style:normal;color:#f2c14e;font-size:.85rem;margin-top:4px}
+.calg{width:100%;border-collapse:separate;border-spacing:4px;table-layout:fixed}
+.calg, .calg tr, .calg td, .calg th{border:none !important}
+.calg th{color:#8b96a8;font-size:.75rem;font-weight:700;padding:2px 0}
+.calg td{background:#171d28;border-radius:10px;height:52px;vertical-align:top;padding:5px 6px;font-size:.85rem;position:relative}
+.calg td.o{background:transparent}
+.calg td.t{outline:2px solid #2f7dd1}
+.calg td.e{background:rgba(242,182,50,.16)}
+.calg td .dot{display:block;margin-top:4px;font-size:.65rem;line-height:1.1;color:#f2c14e;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.calg td .fe{display:block;font-size:.6rem;color:#9de0bd;line-height:1.1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.st-key-calnav [data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important;gap:8px}
+.st-key-calnav [data-testid="stColumn"], .st-key-calnav [data-testid="column"]{min-width:0 !important;width:auto !important}
+.stat{display:flex;gap:10px;flex-wrap:wrap}
+.stat div{flex:1;min-width:110px;background:#171d28;border:1px solid #263042;border-radius:14px;padding:12px;text-align:center}
+.stat b{display:block;font-size:1.6rem;color:#f2c14e}
+.bdg{display:inline-flex;flex-direction:column;align-items:center;width:84px;margin:6px;padding:10px 4px;border-radius:14px;
+  background:#171d28;border:1px solid #263042;font-size:.75rem;text-align:center}
+.bdg span{font-size:1.8rem}
+.bdg.off{opacity:.3;filter:grayscale(1)}
+.lb{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:12px;background:#171d28;margin:5px 0}
+.lb .r{width:26px;font-weight:800;color:#f2c14e}
+.lb .p{margin-left:auto;font-weight:700}
+.lb.me{outline:2px solid #f2b632}
+@media (max-width:640px){.calg td{height:44px;padding:3px}.calg td .dot{font-size:0}.calg td .dot:before{content:"●";font-size:.7rem}.calg td .fe{display:none}}
 @media (max-width:640px){
-  .hero{padding:18px 16px}.hero h1{font-size:1.3rem}.hero .lg{flex-basis:52px;height:52px;font-size:28px}
+  .hero{padding:18px 16px}.hero h1{font-size:1.3rem}.hero .lg{flex-basis:68px !important;height:68px !important;font-size:28px}
   .cal{flex-basis:62px}.cal .n{font-size:1.7rem}.big{font-size:1.15rem}
 }
 </style>""", unsafe_allow_html=True)
 
-st.markdown('<div class="hero"><div class="lg">%s</div><div class="tx"><h1>%s</h1><p>%s</p></div></div>'
-            % (logo_html(), APP_TITLE, SLOGAN), unsafe_allow_html=True)
+st.markdown('<div class="hero" style="background:url(%s) bottom/cover no-repeat,'
+            'linear-gradient(135deg,#0f2f5c 0%%,#1d4f91 55%%,#2f7dd1 100%%)"><div class="lg">%s</div>'
+            '<div class="tx"><h1>%s</h1><p>%s</p></div></div>'
+            % (svg_uri(HERO_BG), logo_html(), APP_TITLE, SLOGAN), unsafe_allow_html=True)
 
 
 # ======================================================================= αρχικά δεδομένα (μόνο την 1η φορά)
+# ======================================================================= εορτολόγιο
+FIXED_FEASTS = {
+    "01-01": "Περιτομή του Κυρίου · Αγ. Βασίλειος (Βασίλης, Βασιλική)",
+    "01-06": "Θεοφάνεια (Φώτης, Φωτεινή)", "01-07": "Ιωάννης ο Πρόδρομος (Γιάννης, Ιωάννα)",
+    "01-17": "Αγ. Αντώνιος (Αντώνης, Αντωνία)", "01-18": "Αγ. Αθανάσιος (Θανάσης, Αθανασία)",
+    "01-25": "Γρηγόριος ο Θεολόγος (Γρηγόρης)", "01-30": "Τριών Ιεραρχών · γιορτή των γραμμάτων",
+    "02-02": "Υπαπαντή του Κυρίου", "02-10": "Αγ. Χαράλαμπος (Χαράλαμπος, Μπάμπης)",
+    "03-25": "Ευαγγελισμός της Θεοτόκου (Βαγγέλης, Ευαγγελία) · Εθνική επέτειος",
+    "05-21": "Κωνσταντίνος και Ελένη", "06-29": "Απόστολοι Πέτρος και Παύλος",
+    "06-30": "Σύναξη των Αγίων Αποστόλων", "07-20": "Προφήτης Ηλίας (Ηλίας)",
+    "07-26": "Αγ. Παρασκευή (Παρασκευή, Βούλα)", "07-27": "Αγ. Παντελεήμων (Παντελής)",
+    "08-06": "Μεταμόρφωση του Σωτήρος", "08-15": "Κοίμηση της Θεοτόκου (Μαρία, Παναγιώτης, Δέσποινα)",
+    "09-14": "Ύψωση του Τιμίου Σταυρού (Σταύρος, Σταυρούλα)", "10-18": "Απόστολος Λουκάς",
+    "10-26": "Αγ. Δημήτριος (Δημήτρης, Δήμητρα)", "10-28": "Εθνική επέτειος - «ΟΧΙ»",
+    "11-08": "Σύναξη των Ταξιαρχών (Μιχάλης, Γαβριήλ, Αγγελική)", "11-11": "Αγ. Μηνάς",
+    "11-21": "Εισόδια της Θεοτόκου (Μαρία, Παναγιώτα)", "11-25": "Αγ. Αικατερίνη (Κατερίνα)",
+    "11-30": "Απόστολος Ανδρέας (Ανδρέας)", "12-04": "Αγ. Βαρβάρα", "12-06": "Αγ. Νικόλαος (Νίκος, Νικολέτα)",
+    "12-09": "Σύλληψη της Αγ. Άννης (Άννα)", "12-12": "Αγ. Σπυρίδων (Σπύρος)", "12-15": "Αγ. Ελευθέριος (Λευτέρης)",
+    "12-25": "Χριστούγεννα (Χρήστος, Χριστίνα)", "12-26": "Σύναξη της Θεοτόκου (Μανώλης, Εμμανουέλα)",
+    "12-27": "Αγ. Στέφανος (Στέφανος, Στεφανία)",
+}
+
+
+def orthodox_easter(y):
+    a, b, c = y % 4, y % 7, y % 19
+    d = (19 * c + 15) % 30
+    e = (2 * a + 4 * b - d + 34) % 7
+    mo = (d + e + 114) // 31
+    da = (d + e + 114) % 31 + 1
+    return date(y, mo, da) + timedelta(days=13)
+
+
+def feasts_on(d):
+    out = []
+    E = orthodox_easter(d.year)
+    mov = {E - timedelta(days=48): "Καθαρά Δευτέρα", E - timedelta(days=2): "Μεγάλη Παρασκευή",
+           E: "ΠΑΣΧΑ - Χριστός Ανέστη!", E + timedelta(days=1): "Δευτέρα του Πάσχα",
+           E + timedelta(days=39): "Ανάληψη του Κυρίου", E + timedelta(days=49): "Πεντηκοστή",
+           E + timedelta(days=50): "Αγίου Πνεύματος"}
+    if d in mov:
+        out.append(mov[d])
+    geo = date(d.year, 4, 23)
+    if (geo > E and d == geo) or (geo <= E and d == E + timedelta(days=1)):
+        out.append("Αγ. Γεώργιος (Γιώργος, Γεωργία)")
+    k = d.strftime("%m-%d")
+    if k in FIXED_FEASTS:
+        out.append(FIXED_FEASTS[k])
+    try:
+        for _, r in T("feasts").iterrows():
+            if r["day"].strip() in (k, d.isoformat()):
+                out.append(r["text"])
+    except Exception:
+        pass
+    return out
+
+
+# ======================================================================= πόντοι & παράσημα
+BADGES = [(1, "🌱", "Πρώτη παρουσία"), (5, "⭐", "5 συναντήσεις"), (10, "🏅", "10 συναντήσεις"),
+          (20, "🏆", "20 συναντήσεις"), (40, "👑", "40 συναντήσεις")]
+QUIZ_BADGES = [(1, "🧠", "Πρώτη σωστή απάντηση"), (5, "📚", "5 σωστές"), (15, "🎓", "15 σωστές")]
+
+
+def scores():
+    """Πόντοι: 10 για κάθε παρουσία, 5 για κάθε σωστή απάντηση στο quiz."""
+    mem = T("members")
+    at = T("attendance")
+    an = T("answers")
+    rows = []
+    for _, m in mem.iterrows():
+        if m["active"] and not yes(m["active"]):
+            continue
+        na = int((at["member"] == m["code"]).sum())
+        nq = int(((an["member"] == m["code"]) & (an["correct"] == "1")).sum())
+        rows.append({"code": m["code"], "name": m["name"], "att": na, "quiz": nq, "pts": na * 10 + nq * 5})
+    return sorted(rows, key=lambda r: -r["pts"])
+
+
+# ======================================================================= μοίρασμα
+def app_url():
+    u = secret("APP_URL", "")
+    if not u:
+        try:
+            u = st.context.url or ""
+        except Exception:
+            u = ""
+    return u.split("?")[0]
+
+
+def share_text(ev):
+    return "📣 %s\n📅 %s%s%s\n\n%s" % (
+        ev["title"], nice_date(pdate(ev["date"])), (" · 🕐 " + ev["time"]) if ev["time"] else "",
+        ("\n📍 " + ev["place"]) if ev["place"] else "", (SLOGAN + " " + app_url()).strip())
+
+
+def share_buttons(ev, key):
+    from urllib.parse import quote
+    t = quote(share_text(ev))
+    c1, c2 = st.columns(2)
+    for col, lab, url in ((c1, "💬 Viber", "viber://forward?text=" + t), (c2, "🟢 WhatsApp", "https://wa.me/?text=" + t)):
+        try:
+            col.link_button(lab, url, use_container_width=True, key="sh_%s_%s" % (key, lab[-2:]))
+        except TypeError:
+            col.markdown("[%s](%s)" % (lab, url))
+
+
+def qr_png(url):
+    import io
+    import qrcode
+    q = qrcode.QRCode(box_size=12, border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    q.add_data(url)
+    q.make(fit=True)
+    img = q.make_image(fill_color="#0f2f5c", back_color="white")
+    b = io.BytesIO()
+    img.save(b, format="PNG")
+    return b.getvalue()
+
+
 def seed():
     if len(T("events")) or len(T("news")) or len(T("members")):
         return
@@ -415,6 +590,7 @@ def seed():
     add("quiz", question="Ποια μέρα γιορτάζουμε τη Γέννηση του Χριστού;", options="24 Δεκεμβρίου|25 Δεκεμβρίου|6 Ιανουαρίου",
         correct="25 Δεκεμβρίου", explain="Τα Χριστούγεννα γιορτάζονται στις 25 Δεκεμβρίου.", active="ΝΑΙ")
     add("members", code="123456", name="Δοκιμαστικό Μέλος", team="Α΄", active="ΝΑΙ")
+    add("words", date=str(t), text="Ἀγαπήσεις τὸν πλησίον σου ὡς σεαυτόν.", source="Ματθ. 22, 39")
 
 
 @st.cache_resource
@@ -430,8 +606,8 @@ if isinstance(STORE, LocalStore) and is_admin():
                "σύνδεσε Google Sheet (δες ΟΔΗΓΙΕΣ).")
 
 # ======================================================================= καρτέλες
-tabs = st.tabs(["🏠 Αρχική", "📅 Πρόγραμμα", "🙋 Υποομάδες", "🗳️ Ψηφοφορία", "❓ Quiz",
-                "🖼️ Φωτογραφίες", "💡 Ιδέες", "📞 Τηλέφωνα", "⚙️"])
+tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🙋 Υποομάδες", "🗳️ Ψηφοφορία", "❓ Quiz",
+                "🏅 Εγώ", "🖼️ Φωτογραφίες", "💡 Ιδέες", "📞 Τηλέφωνα", "⚙️"])
 
 # ----------------------------------------------------------------- 🏠 Αρχική
 with tabs[0]:
@@ -474,11 +650,28 @@ with tabs[0]:
         st.markdown('<div class="going">👥 %s</div>' % (
             "Γίνε ο πρώτος που λέει «θα έρθω»!" if not len(going) else
             ("1 έχει πει «θα έρθω»" if len(going) == 1 else "%d έχουν πει «θα έρθω»" % len(going))), unsafe_allow_html=True)
+        with st.expander("📤 Μοίρασέ το στην παρέα"):
+            share_buttons(e, "home")
         if not m:
-            with st.expander("👤 Είσοδος μέλους (για «Θα έρθω», ψηφοφορία, φωτογραφίες)"):
+            with st.expander("👤 Είσοδος μέλους (για «Θα έρθω», ψηφοφορία, πόντους, φωτογραφίες)"):
                 login_box("home")
     else:
         st.info("Δεν έχει ανακοινωθεί ακόμα η επόμενη δράση.")
+
+    # ☦ Σήμερα: γιορτή + λόγος της εβδομάδας
+    fe = feasts_on(today())
+    wd = T("words")
+    wd["_d"] = wd["date"].map(pdate)
+    wd = wd[wd["_d"].map(lambda d: d is not None and d <= today())].sort_values("date", ascending=False)
+    if fe or len(wd):
+        html_ = '<div class="card">'
+        if fe:
+            html_ += '<div class="today"><div class="ic">🕯️</div><div><b>Σήμερα</b><div class="muted">%s</div></div></div>' % H(" · ".join(fe))
+        if len(wd):
+            w = wd.iloc[0]
+            html_ += ('<div class="today" style="margin-top:%s"><div class="ic">📖</div><div class="verse">«%s»'
+                      '<div class="src">%s</div></div></div>') % ("10px" if fe else "0", H(w["text"]), H(w["source"]))
+        st.markdown(html_ + "</div>", unsafe_allow_html=True)
 
     st.subheader("📢 Ανακοινώσεις")
     nw = T("news")
@@ -511,6 +704,44 @@ with tabs[0]:
 
 # ----------------------------------------------------------------- 📅 Πρόγραμμα
 with tabs[1]:
+    import calendar as _cal
+    if "cal_ym" not in st.session_state:
+        st.session_state["cal_ym"] = (today().year, today().month)
+    yy, mm = st.session_state["cal_ym"]
+    try:
+        _nav = st.container(key="calnav")
+    except TypeError:
+        _nav = st.container()
+    n1, n2, n3 = _nav.columns([1, 3, 1], vertical_alignment="center")
+    if n1.button("◀", key="calp", use_container_width=True):
+        st.session_state["cal_ym"] = (yy - 1, 12) if mm == 1 else (yy, mm - 1)
+        st.rerun()
+    MONTHS_NOM = ["Ιανουάριος", "Φεβρουάριος", "Μάρτιος", "Απρίλιος", "Μάιος", "Ιούνιος", "Ιούλιος",
+                  "Αύγουστος", "Σεπτέμβριος", "Οκτώβριος", "Νοέμβριος", "Δεκέμβριος"]
+    n2.markdown("<h3 style='text-align:center;margin:0'>%s %d</h3>" % (MONTHS_NOM[mm - 1], yy), unsafe_allow_html=True)
+    if n3.button("▶", key="caln", use_container_width=True):
+        st.session_state["cal_ym"] = (yy + 1, 1) if mm == 12 else (yy, mm + 1)
+        st.rerun()
+    evm = ev[ev["_d"].map(lambda d: d is not None and d.year == yy and d.month == mm)].sort_values("date")
+    byday = {}
+    for _, e_ in evm.iterrows():
+        byday.setdefault(e_["_d"].day, []).append(e_["title"])
+    rows_ = ["<tr>" + "".join("<th>%s</th>" % d for d in ["Δε", "Τρ", "Τε", "Πε", "Πα", "Σα", "Κυ"]) + "</tr>"]
+    for wk in _cal.Calendar(0).monthdayscalendar(yy, mm):
+        cells = []
+        for dn in wk:
+            if not dn:
+                cells.append('<td class="o"></td>')
+                continue
+            dd_ = date(yy, mm, dn)
+            cls = ("t " if dd_ == today() else "") + ("e" if dn in byday else "")
+            fe_ = feasts_on(dd_)
+            cells.append('<td class="%s"><b>%d</b>%s%s</td>' % (
+                cls, dn, "".join('<span class="dot">%s</span>' % H(x) for x in byday.get(dn, [])),
+                ('<span class="fe">%s</span>' % H(fe_[0].split(" (")[0])) if fe_ else ""))
+        rows_.append("<tr>" + "".join(cells) + "</tr>")
+    st.markdown('<table class="calg">%s</table>' % "".join(rows_), unsafe_allow_html=True)
+    st.caption("🟨 δράση · 🟦 σήμερα · με πράσινο οι γιορτές")
     st.subheader("Επόμενες δράσεις")
     if len(up):
         for _, e in up.iterrows():
@@ -520,6 +751,7 @@ with tabs[1]:
                     ("  \n📍 " + e["place"]) if e["place"] else ""))
                 st.download_button("📆 Στο ημερολόγιο", ics_for(e), file_name="xmo_%s.ics" % e["id"],
                                    mime="text/calendar", key="ics_" + e["id"])
+                share_buttons(e, "pr" + e["id"])
     else:
         st.caption("Δεν υπάρχουν προγραμματισμένες δράσεις.")
     st.subheader("Πρόγραμμα Σαββάτου")
@@ -599,16 +831,67 @@ with tabs[4]:
         opts = [o.strip() for o in q["options"].split("|") if o.strip()]
         with st.container(border=True):
             st.markdown("**%s**" % q["question"])
+            m = member()
+            prev = None
+            if m:
+                an = T("answers")
+                pa = an[(an["quiz_id"] == q["id"]) & (an["member"] == m["code"])]
+                prev = pa.iloc[0] if len(pa) else None
+            if prev is not None:
+                if prev["correct"] == "1":
+                    st.success("Το βρήκες! +5 πόντοι 🎉 " + q["explain"])
+                else:
+                    st.info("Έχεις απαντήσει. Σωστή απάντηση: %s. %s" % (q["correct"], q["explain"]))
+                continue
             a = st.radio("Η απάντησή σου:", opts, key="qa" + q["id"], index=None)
             if st.button("Έλεγχος", key="qb" + q["id"], disabled=a is None):
-                if a == q["correct"].strip():
-                    st.success("Σωστά! 🎉 " + q["explain"])
+                ok_ = a == q["correct"].strip()
+                if m:
+                    add("answers", quiz_id=q["id"], member=m["code"], correct="1" if ok_ else "0",
+                        ts=datetime.now(TZ).isoformat()[:16])
+                if ok_:
+                    st.success("Σωστά! 🎉 " + q["explain"] + (" (+5 πόντοι)" if m else ""))
                     st.balloons()
                 else:
                     st.error("Όχι ακριβώς. " + q["explain"])
+    if not member():
+        st.caption("💡 Κάνε είσοδο με τον κωδικό σου για να μαζεύεις πόντους από το quiz.")
+
+# ----------------------------------------------------------------- 🏅 Εγώ
+with tabs[5]:
+    st.subheader("Η πρόοδός μου")
+    if login_box("me"):
+        m = member()
+        sc = scores()
+        mine = next((r for r in sc if r["code"] == m["code"]), {"att": 0, "quiz": 0, "pts": 0})
+        rank = next((i + 1 for i, r in enumerate(sc) if r["code"] == m["code"]), "-")
+        st.markdown('<div class="stat"><div><b>%d</b>πόντοι</div><div><b>%d</b>παρουσίες</div>'
+                    '<div><b>%d</b>σωστά στο quiz</div><div><b>%s</b>θέση</div></div>' % (
+                        mine["pts"], mine["att"], mine["quiz"], rank), unsafe_allow_html=True)
+        st.markdown("#### Τα παράσημά μου")
+        bd = "".join('<div class="bdg%s"><span>%s</span>%s</div>' % ("" if mine["att"] >= n else " off", ic, H(t))
+                     for n, ic, t in BADGES)
+        bd += "".join('<div class="bdg%s"><span>%s</span>%s</div>' % ("" if mine["quiz"] >= n else " off", ic, H(t))
+                      for n, ic, t in QUIZ_BADGES)
+        st.markdown(bd, unsafe_allow_html=True)
+        nxt = next(((n, t) for n, _, t in BADGES if mine["att"] < n), None)
+        if nxt:
+            st.progress(min(1.0, mine["att"] / nxt[0]), text="Ακόμα %d παρουσίες για «%s»" % (nxt[0] - mine["att"], nxt[1]))
+        st.markdown("#### 🏆 Κατάταξη")
+        st.caption("10 πόντοι για κάθε παρουσία · 5 για κάθε σωστή απάντηση στο quiz")
+        for i, r in enumerate(sc[:10]):
+            if r["pts"] <= 0:
+                break
+            medal = {0: "🥇", 1: "🥈", 2: "🥉"}.get(i, str(i + 1))
+            st.markdown('<div class="lb%s"><span class="r">%s</span>%s<span class="p">%d</span></div>' % (
+                " me" if r["code"] == m["code"] else "", medal, H(r["name"]), r["pts"]), unsafe_allow_html=True)
+        if not any(r["pts"] > 0 for r in sc):
+            st.caption("Η κατάταξη ξεκινά με την πρώτη παρουσία!")
+    else:
+        st.info("Κάνε είσοδο για να δεις τους πόντους και τα παράσημά σου.")
 
 # ----------------------------------------------------------------- 🖼️ Φωτογραφίες
-with tabs[5]:
+with tabs[6]:
     st.subheader("Φωτογραφίες")
     if login_box("photos"):
         al = T("albums")
@@ -627,7 +910,7 @@ with tabs[5]:
         st.info("Οι φωτογραφίες φαίνονται μόνο στα μέλη.")
 
 # ----------------------------------------------------------------- 💡 Ιδέες
-with tabs[6]:
+with tabs[7]:
     st.subheader("Κουτί ιδεών")
     st.write("Έχεις ιδέα για δράση, εκδρομή ή θέμα συζήτησης; Γράψ' την εδώ - και ανώνυμα.")
     with st.form("idea", clear_on_submit=True):
@@ -638,7 +921,7 @@ with tabs[6]:
             st.success("Ευχαριστούμε! Η ιδέα σου στάλθηκε στους ομαδάρχες.")
 
 # ----------------------------------------------------------------- 📞 Τηλέφωνα
-with tabs[7]:
+with tabs[8]:
     st.subheader("Χρήσιμα τηλέφωνα")
     for _, c in T("contacts").iterrows():
         cc1, cc2 = st.columns([3, 1])
@@ -650,7 +933,7 @@ with tabs[7]:
     st.caption("Σε έκτακτη ανάγκη: 112")
 
 # ----------------------------------------------------------------- ⚙️ Διαχείριση
-with tabs[8]:
+with tabs[9]:
     if not is_admin():
         st.subheader("Διαχείριση")
         with st.form("adm"):
@@ -671,9 +954,77 @@ with tabs[8]:
             st.rerun()
         st.caption("Αποθήκευση σε: %s" % STORE.name)
 
-        sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "Ποιοι έρχονται", "Ιδέες",
-                                                "Ψηφοφορίες / Quiz", "Μέλη & κωδικοί", "Επεξεργασία όλων"],
+        sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "Ποιοι έρχονται", "Παρουσίες",
+                                                "Ιδέες", "Ψηφοφορίες / Quiz", "Λόγος & γιορτές", "Μέλη & κωδικοί",
+                                                "QR & μοίρασμα", "Επεξεργασία όλων"],
                        horizontal=True)
+
+        if sec == "Παρουσίες":
+            st.caption("Σημείωσε ποιοι ήρθαν. Κάθε παρουσία δίνει 10 πόντους στο μέλος.")
+            ev_all = T("events")
+            ev_all["_d"] = ev_all["date"].map(pdate)
+            ev_all = ev_all[ev_all["_d"].map(lambda d: d is not None and d <= today() + timedelta(days=1))]
+            ev_all = ev_all.sort_values("date", ascending=False)
+            if not len(ev_all):
+                st.info("Δεν υπάρχουν δράσεις που έγιναν.")
+            else:
+                labels = {r["id"]: "%s · %s" % (r["title"], nice_date(r["_d"])) for _, r in ev_all.iterrows()}
+                eid = st.selectbox("Δράση", list(labels), format_func=lambda k: labels[k])
+                mem = T("members")
+                mem = mem[mem["active"].map(lambda v: v == "" or yes(v))]
+                names = {r["code"]: r["name"] for _, r in mem.iterrows()}
+                at = T("attendance")
+                cur_ = list(at[at["event_id"] == eid]["member"])
+                if not cur_:
+                    rs_ = T("rsvps")
+                    cur_ = list(rs_[rs_["event_id"] == eid]["member"])
+                    if cur_:
+                        st.caption("Προσυμπληρώθηκε με όσους είχαν πει «θα έρθω».")
+                sel_ = st.multiselect("Ήρθαν", list(names), default=[c for c in cur_ if c in names],
+                                      format_func=lambda c: names[c], key="att_" + eid)
+                if st.button("Αποθήκευση παρουσιών", type="primary"):
+                    keep = at[at["event_id"] != eid]
+                    new = pd.DataFrame([{"id": "", "event_id": eid, "member": c, "name": names[c]} for c in sel_],
+                                       columns=TABLES["attendance"])
+                    save_df("attendance", pd.concat([keep, new], ignore_index=True))
+                    st.success("Αποθηκεύτηκαν %d παρουσίες." % len(sel_))
+
+        if sec == "Λόγος & γιορτές":
+            st.markdown("**Λόγος της εβδομάδας** - φαίνεται στην Αρχική από την ημερομηνία του και μετά "
+                        "(μένει ο πιο πρόσφατος).")
+            with st.form("nword", clear_on_submit=True):
+                tx = st.text_area("Κείμενο (π.χ. ρητό από το Ευαγγέλιο)")
+                c1, c2 = st.columns(2)
+                so = c1.text_input("Πηγή (π.χ. Ματθ. 5, 9)")
+                dt = c2.date_input("Από", value=today(), format="DD/MM/YYYY")
+                if st.form_submit_button("Δημοσίευση", type="primary") and tx.strip():
+                    add("words", date=str(dt), text=tx.strip(), source=so.strip())
+                    st.success("Δημοσιεύτηκε.")
+            st.markdown("**Δικές σας γιορτές / επέτειοι** (π.χ. ο πολιούχος). Ημέρα σε μορφή `12-06` "
+                        "(κάθε χρόνο) ή `2027-03-14` (μία φορά). Οι μεγάλες γιορτές και το Πάσχα υπάρχουν ήδη.")
+            fdf = st.data_editor(T("feasts"), num_rows="dynamic", use_container_width=True, key="ed_feasts",
+                                 column_config={"id": None})
+            if st.button("Αποθήκευση γιορτών"):
+                save_df("feasts", fdf)
+                st.success("Αποθηκεύτηκε.")
+
+        if sec == "QR & μοίρασμα":
+            url = st.text_input("Διεύθυνση της εφαρμογής", value=app_url(),
+                                help="Για να μπαίνει μόνη της, βάλε στα Secrets: APP_URL = \"https://....streamlit.app\"")
+            if url.strip():
+                try:
+                    png = qr_png(url.strip())
+                    c1, c2 = st.columns([1, 2])
+                    c1.image(png, use_container_width=True)
+                    c2.markdown("Τύπωσέ το σε αφίσα ή κόλλησέ το στην πόρτα της αίθουσας. "
+                                "Με την κάμερα του κινητού ανοίγει κατευθείαν η εφαρμογή.")
+                    c2.download_button("⬇️ Κατέβασμα QR (PNG)", png, file_name="xmo_qr.png", mime="image/png")
+                except Exception as ex:
+                    st.error("Δεν φτιάχτηκε το QR: %s (λείπει το qrcode από το requirements.txt;)" % ex)
+            st.markdown("**Μήνυμα για την ομάδα Viber / WhatsApp** (για την επόμενη δράση):")
+            if len(up):
+                st.code(share_text(up.iloc[0]), language=None)
+                share_buttons(up.iloc[0], "adm")
 
         if sec == "Νέα δράση":
             with st.form("nev", clear_on_submit=True):
