@@ -63,6 +63,7 @@ TABLES = {
     "quiz":     ["id", "question", "options", "correct", "explain", "active"],
     "albums":   ["id", "title", "date", "urls"],
     "members":  ["code", "name", "team", "active"],
+    "joinreq":  ["id", "code", "name", "team", "note", "ts"],
     "rsvps":    ["id", "event_id", "member", "name", "ts"],
     "ideas":    ["id", "text", "name", "ts", "done"],
     "attendance": ["id", "event_id", "member", "name"],
@@ -540,9 +541,64 @@ def login_box(where):
     if ok:
         if do_login(code):
             st.rerun()
+        elif is_pending(code):
+            st.info("⏳ Η αίτησή σου περιμένει έγκριση από τον υπεύθυνο. Δοκίμασε ξανά σε λίγο!")
         else:
             st.error("Ο κωδικός δεν βρέθηκε. Ρώτα τον ομαδάρχη σου.")
+    join_box(where)
     return False
+
+
+PENDING = "ΑΝΑΜΟΝΗ"
+
+
+def is_pending(code):
+    mem = T("members")
+    return bool(str(code).strip()) and bool(((mem["code"].str.strip() == str(code).strip()) &
+                                             (mem["active"].str.strip().str.upper() == PENDING)).any())
+
+
+def join_box(where):
+    """Αίτηση εγγραφής νέου μέλους - ενεργοποιείται μόνο όταν την εγκρίνει ο διαχειριστής."""
+    my = st.session_state.get("join_code")
+    if my:
+        if do_login(my):
+            st.session_state.pop("join_code", None)
+            st.rerun()
+        st.info("⏳ Η αίτησή σου στάλθηκε! Ο κωδικός σου είναι **%s** - κράτα τον (βγάλε μια φωτογραφία την οθόνη). "
+                "Μόλις σε εγκρίνει ο υπεύθυνος, μπαίνεις με αυτόν." % my)
+        return
+    with st.expander("🙋 Είμαι καινούργιος/α - θέλω να γίνω μέλος"):
+        with st.form("join_" + where, clear_on_submit=False):
+            nm = st.text_input("Όνομα και αρχικό επωνύμου (π.χ. Γιώργος Π.)", max_chars=40)
+            teams = sorted({t for t in T("members")["team"] if t.strip()})
+            tm = st.selectbox("Ομάδα", ["Δεν ξέρω ακόμα"] + teams) if teams else "Δεν ξέρω ακόμα"
+            nt = st.text_input("Ποιος σε ξέρει από την ομάδα; (π.χ. ομαδάρχης, φίλος, ενορία)", max_chars=80)
+            st.caption("🔒 Μη γράψεις τηλέφωνο, διεύθυνση ή email.")
+            par = st.checkbox("Οι γονείς μου ξέρουν ότι γράφομαι και συμφωνούν")
+            go = st.form_submit_button("Στείλε αίτηση", type="primary")
+        if go:
+            nm_ = " ".join(nm.split())
+            if len(nm_) < 3:
+                st.warning("Γράψε το όνομά σου.")
+            elif not par:
+                st.warning("Χρειάζεται να το ξέρουν οι γονείς σου - τσέκαρε το κουτάκι.")
+            elif len(T("joinreq")) >= 40:
+                st.warning("Υπάρχουν πολλές αιτήσεις σε αναμονή. Δοκίμασε αργότερα ή μίλα στον ομαδάρχη.")
+            else:
+                existing = set(T("members")["code"])
+                code = str(random.randint(100000, 999999))
+                while code in existing:
+                    code = str(random.randint(100000, 999999))
+                add("members", code=code, name=nm_, team="" if tm == "Δεν ξέρω ακόμα" else tm, active=PENDING)
+                add("joinreq", code=code, name=nm_, team="" if tm == "Δεν ξέρω ακόμα" else tm,
+                    note=" ".join(nt.split()), ts=datetime.now(TZ).strftime("%Y-%m-%d %H:%M"))
+                st.session_state["join_code"] = code
+                try:
+                    st.query_params["m"] = code   # αν το κρατήσει στα αγαπημένα, θα μπει αυτόματα μετά την έγκριση
+                except Exception:
+                    pass
+                st.rerun()
 
 
 def is_admin():
@@ -812,6 +868,7 @@ EXTRA_BADGES = [("chall", 1, "🤝", "Πρώτη καλή πράξη"), ("chall"
 def scores():
     """Πόντοι: 10/παρουσία · 5/σωστή απάντηση quiz · πρόκληση εβδομάδας · μπόνους (live quiz, παιχνίδια)."""
     mem = T("members")
+    mem = mem[(mem["active"].str.strip().str.upper() != PENDING).astype(bool)]
     at = T("attendance")
     an = T("answers")
     bo = T("bonus")
@@ -1945,17 +2002,57 @@ with T_ADMIN:
                     _read_cached.clear()
                     st.rerun()
 
+        _jreq = int((T("members")["active"].str.strip().str.upper() == PENDING).sum())
         _pend = int((~T("wall")["approved"].map(yes).astype(bool)).sum()) + int((T("questions")["status"] == "νέα").sum())
-        sec = st.radio("Τι θέλεις να κάνεις;", ["🎯 Αποστολή", "Νέα δράση", "Νέα ανακοίνωση", "🎮 Ζωντανό quiz", "📍 Check-in",
+        sec = st.radio("Τι θέλεις να κάνεις;", ["🆕 Νέα μέλη", "🎯 Αποστολή", "Νέα δράση", "Νέα ανακοίνωση", "🎮 Ζωντανό quiz", "📍 Check-in",
                                                 "Ποιοι έρχονται", "Παρουσίες",
                                                 "💬 Έγκριση",
                                                 "🧩 Προκλήσεις & παιχνίδια", "🤝 Βάρδιες & Τι φέρνω", "⭐ Αξιολογήσεις",
                                                 "Ιδέες", "Ψηφοφορίες / Quiz", "Λόγος & γιορτές", "Μέλη & κωδικοί",
                                                 "Φωτογραφίες", "QR & μοίρασμα", "Επεξεργασία όλων"],
                        horizontal=True, key="adm_sec",
-                       format_func=lambda o: o + (" (%d)" % _pend if o == "💬 Έγκριση" and _pend else ""))
+                       format_func=lambda o: o + (" (%d)" % _pend if o == "💬 Έγκριση" and _pend else "")
+                                               + (" (%d)" % _jreq if o == "🆕 Νέα μέλη" and _jreq else ""))
+        if _jreq and sec != "🆕 Νέα μέλη":
+            st.warning("🆕 %d νέα αίτηση/εις μέλους περιμένουν έγκριση." % _jreq)
 
-        if sec == "🎯 Αποστολή":
+        if sec == "🆕 Νέα μέλη":
+            mem_ = T("members")
+            pend_ = mem_[(mem_["active"].str.strip().str.upper() == PENDING).astype(bool)]
+            rq_ = {r["code"]: r for _, r in T("joinreq").iterrows()}
+            if not len(pend_):
+                st.success("Καμία αίτηση σε αναμονή. 👌")
+                st.caption("Τα παιδιά κάνουν αίτηση από το «🙋 Είμαι καινούργιος/α» κάτω από την είσοδο μέλους.")
+            teams_ = sorted({t for t in mem_["team"] if t.strip()})
+            for _, r in pend_.iterrows():
+                q = rq_.get(r["code"], {})
+                with st.container(border=True):
+                    st.markdown("**%s** · κωδικός `%s`" % (H(r["name"]), r["code"]))
+                    st.caption("🕒 %s · 👥 %s" % (q.get("ts", "") if len(q) else "", (q.get("note", "") if len(q) else "") or "-"))
+                    c1, c2, c3, c4 = st.columns([3, 2, 1, 1])
+                    nn = c1.text_input("Όνομα", r["name"], key="jn_" + r["code"])
+                    tt = c2.selectbox("Ομάδα", [""] + teams_ + ([r["team"]] if r["team"] and r["team"] not in teams_ else []),
+                                      index=0 if not r["team"] else ([""] + teams_ + [r["team"]]).index(r["team"]),
+                                      key="jt_" + r["code"])
+                    if c3.button("✅ Έγκριση", key="ja_" + r["code"], type="primary"):
+                        m2 = T("members")
+                        ix = m2["code"] == r["code"]
+                        m2.loc[ix, "active"] = "ΝΑΙ"
+                        m2.loc[ix, "name"] = " ".join(nn.split()) or r["name"]
+                        m2.loc[ix, "team"] = tt
+                        save_df("members", m2)
+                        delete_where("joinreq", code=r["code"])
+                        st.toast("Εγκρίθηκε: %s ✅" % nn)
+                        st.rerun()
+                    if c4.button("✖️ Απόρριψη", key="jr_" + r["code"]):
+                        delete_where("members", code=r["code"])
+                        delete_where("joinreq", code=r["code"])
+                        st.toast("Η αίτηση διαγράφηκε.")
+                        st.rerun()
+            st.caption("Εγκρίνεις μόνο παιδιά που ξέρεις ή που σου επιβεβαιώνει ομαδάρχης. "
+                       "Μετά την έγκριση, το παιδί μπαίνει με τον κωδικό που είδε στην οθόνη του.")
+
+        elif sec == "🎯 Αποστολή":
             ms = mission() or {}
             st.markdown("Ο **κοινός στόχος** της χρονιάς. Κάθε παρουσία, καλή πράξη (πρόκληση), βάρδια και «το φέρνω εγώ» "
                         "μετράει ένα βήμα. Τα σκαλοπάτια φαίνονται πάνω στη μπάρα στην Αρχική.")
