@@ -123,7 +123,7 @@ class SheetStore:
     def __init__(self):
         import gspread
         gc = gspread.service_account_from_dict(gcp_credentials())
-        self.sh = gc.open_by_key(st.secrets["SHEET_ID"])
+        self.sh = gc.open_by_key(sheet_id())
         self._ws = {}
 
     def ws(self, table):
@@ -152,6 +152,17 @@ class SheetStore:
         w.clear()
         w.update([TABLES[table]] + [[str(r.get(c, "")) for c in TABLES[table]] for r in rows], "A1",
                  value_input_option="RAW")
+
+
+def sheet_id():
+    """Δέχεται είτε σκέτο το ID είτε ολόκληρο το link του Google Sheet."""
+    import re
+    raw = str(secret("SHEET_ID", "")).strip().strip('"').strip("'")
+    m = re.search(r"/d/([A-Za-z0-9_-]{20,})", raw)
+    if m:
+        return m.group(1)
+    m = re.search(r"[A-Za-z0-9_-]{25,}", raw)
+    return m.group(0) if m else raw
 
 
 def gcp_credentials():
@@ -998,8 +1009,16 @@ with tabs[9]:
                         st.code(cj.get("client_email", "(λείπει το client_email)"), language=None)
                     except Exception as ex:
                         st.markdown("- Το JSON **δεν** διαβάζεται: ❌ `%s`  \n  (έλεγξε ότι επικόλλησες ολόκληρο το αρχείο, από το `{` ως το `}`, ανάμεσα σε `'''`)" % ex)
+                sid = sheet_id()
+                st.markdown("- SHEET_ID που χρησιμοποιείται: `%s…%s` (%d χαρακτήρες)" % (sid[:6], sid[-4:], len(sid)))
                 if STORE_ERR:
-                    st.error("Μήνυμα σύνδεσης: " + STORE_ERR[:400])
+                    st.error("Μήνυμα σύνδεσης: " + STORE_ERR[:300])
+                    if "<!DOCTYPE" in STORE_ERR or "[-1]" in STORE_ERR:
+                        st.info("Η Google απάντησε με σελίδα αντί για δεδομένα. Συνήθως σημαίνει: (1) δεν έχει ενεργοποιηθεί "
+                                "το **Google Sheets API** στο έργο του Google Cloud, ή (2) το αρχείο είναι **Excel (.xlsx)** "
+                                "ανεβασμένο στο Drive και όχι κανονικό Google Sheet - φτιάξε νέο κενό από το sheets.google.com.")
+                    if "not supported for this document" in STORE_ERR:
+                        st.info("Το αρχείο είναι Excel (.xlsx) στο Drive. Φτιάξε νέο κενό Google Sheet από το sheets.google.com.")
                     if "PermissionError" in STORE_ERR or "403" in STORE_ERR:
                         st.info("Το Sheet δεν έχει κοινοποιηθεί στο email παραπάνω, ή δεν ενεργοποιήθηκε το Google Sheets API.")
                     if "SpreadsheetNotFound" in STORE_ERR or "404" in STORE_ERR:
