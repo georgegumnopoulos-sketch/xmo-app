@@ -437,7 +437,11 @@ def pdate(s):
 
 
 def nice_date(d):
-    return "%s %d %s %d" % (DAYS[d.weekday()], d.day, MONTHS[d.month - 1], d.year) if d else ""
+    if not isinstance(d, date):  # κενή/λάθος ημερομηνία (π.χ. άλμπουμ χωρίς ημερομηνία) → τίποτα
+        d = pdate(d) if isinstance(d, str) else None
+        if d is None:
+            return ""
+    return "%s %d %s %d" % (DAYS[d.weekday()], d.day, MONTHS[d.month - 1], d.year)
 
 
 def countdown(d):
@@ -558,9 +562,34 @@ def is_pending(code):
                                              (mem["active"].str.strip().str.upper() == PENDING)).any())
 
 
+def name_key(x):
+    """Όνομα χωρίς τόνους/κενά/τελείες, για εύρεση διπλών (π.χ. «Γιώργος Π.» = «γιωργος π»)."""
+    return "".join(ch for ch in up_noacc(x) if ch.isalnum())
+
+
+def similar_members(name, exclude_code=""):
+    """Μέλη με ίδιο ή σχεδόν ίδιο όνομα (ίδιο μικρό όνομα + ίδιο αρχικό επωνύμου)."""
+    k = name_key(name)
+    parts = up_noacc(name).replace(".", " ").split()
+    out = []
+    for _, r in T("members").iterrows():
+        if r["code"] == exclude_code:
+            continue
+        p2 = up_noacc(r["name"]).replace(".", " ").split()
+        same = name_key(r["name"]) == k
+        close = (len(parts) >= 2 and len(p2) >= 2 and parts[0] == p2[0] and parts[1][:1] == p2[1][:1])
+        if same or close:
+            out.append(r)
+    return out
+
+
 def join_box(where):
     """Αίτηση εγγραφής νέου μέλους - ενεργοποιείται μόνο όταν την εγκρίνει ο διαχειριστής."""
     my = st.session_state.get("join_code")
+    if not my:  # ίδιο κινητό, νέα επίσκεψη: ο κωδικός είναι στο link (?m=…) και περιμένει έγκριση
+        _qm = str(st.query_params.get("m", "") or "")
+        if _qm and is_pending(_qm):
+            my = _qm
     if my:
         if do_login(my):
             st.session_state.pop("join_code", None)
@@ -583,6 +612,13 @@ def join_box(where):
                 st.warning("Γράψε το όνομά σου.")
             elif not par:
                 st.warning("Χρειάζεται να το ξέρουν οι γονείς σου - τσέκαρε το κουτάκι.")
+            elif any(name_key(r["name"]) == name_key(nm_) for r in similar_members(nm_)):
+                hit = [r for r in similar_members(nm_) if name_key(r["name"]) == name_key(nm_)][0]
+                if str(hit["active"]).strip().upper() == PENDING:
+                    st.info("⏳ Υπάρχει ήδη αίτηση με αυτό το όνομα και περιμένει έγκριση. Δεν χρειάζεται να ξαναστείλεις!")
+                else:
+                    st.info("👋 Υπάρχει ήδη μέλος με αυτό το όνομα. Αν είσαι εσύ, ζήτα τον κωδικό σου από τον ομαδάρχη. "
+                            "Αν είσαι άλλο παιδί με το ίδιο όνομα, γράψε και 2ο γράμμα επωνύμου (π.χ. «Γιώργος Πα.»).")
             elif len(T("joinreq")) >= 40:
                 st.warning("Υπάρχουν πολλές αιτήσεις σε αναμονή. Δοκίμασε αργότερα ή μίλα στον ομαδάρχη.")
             else:
@@ -1854,7 +1890,8 @@ with T_PHOTOS:
             st.caption("Δεν υπάρχουν άλμπουμ ακόμα.")
         else:
             al = al.sort_values("date", ascending=False)
-            labels = {r["id"]: "📁 %s · %s" % (r["title"], nice_date(r["_d"])) for _, r in al.iterrows()}
+            labels = {r["id"]: "📁 %s" % r["title"] + (" · %s" % nice_date(r["_d"]) if nice_date(r["_d"]) else "")
+                      for _, r in al.iterrows()}
             aid = st.selectbox("Άλμπουμ", list(labels), format_func=lambda k: labels[k])
             a_ = al[al["id"] == aid].iloc[0]
             links = [u.strip() for u in a_["urls"].replace(",", "\n").split("\n") if u.strip()]
@@ -2029,6 +2066,12 @@ with T_ADMIN:
                 with st.container(border=True):
                     st.markdown("**%s** · κωδικός `%s`" % (H(r["name"]), r["code"]))
                     st.caption("🕒 %s · 👥 %s" % (q.get("ts", "") if len(q) else "", (q.get("note", "") if len(q) else "") or "-"))
+                    _sim = similar_members(r["name"], exclude_code=r["code"])
+                    if _sim:
+                        st.warning("⚠️ Μήπως είναι διπλή εγγραφή; Μοιάζει με: " + ", ".join(
+                            "**%s** (%s%s)" % (H(x["name"]), x["team"] or "χωρίς ομάδα",
+                                               ", σε αναμονή" if str(x["active"]).strip().upper() == PENDING else "")
+                            for x in _sim) + ". Αν είναι το ίδιο παιδί, πάτα Απόρριψη.")
                     c1, c2, c3, c4 = st.columns([3, 2, 1, 1])
                     nn = c1.text_input("Όνομα", r["name"], key="jn_" + r["code"])
                     tt = c2.selectbox("Ομάδα", [""] + teams_ + ([r["team"]] if r["team"] and r["team"] not in teams_ else []),
@@ -2527,13 +2570,26 @@ with T_ADMIN:
                 c1, c2 = st.columns([3, 1])
                 nm = c1.text_input("Όνομα (π.χ. Γιώργος Π.)")
                 tm = c2.text_input("Ομάδα")
-                if st.form_submit_button("Νέο μέλος με κωδικό") and nm.strip():
+                _sub = st.form_submit_button("Νέο μέλος με κωδικό")
+                if _sub and nm.strip() and any(name_key(x["name"]) == name_key(nm) for x in similar_members(nm)):
+                    st.warning("Υπάρχει ήδη μέλος με αυτό το όνομα - δες τον πίνακα παρακάτω. Αν είναι άλλο παιδί, "
+                               "πρόσθεσε 2ο γράμμα επωνύμου.")
+                elif _sub and nm.strip():
                     existing = set(T("members")["code"])
                     code = str(random.randint(100000, 999999))
                     while code in existing:
                         code = str(random.randint(100000, 999999))
                     add("members", code=code, name=nm.strip(), team=tm.strip(), active="ΝΑΙ")
                     st.success("Ο κωδικός του/της %s είναι: **%s**" % (nm.strip(), code))
+            _mm = T("members")
+            _grp = {}
+            for _, r in _mm.iterrows():
+                _grp.setdefault(name_key(r["name"]), []).append(r)
+            _dups = [g for g in _grp.values() if len(g) > 1 and name_key(g[0]["name"])]
+            if _dups:
+                st.warning("⚠️ Πιθανές διπλοεγγραφές (ίδιο όνομα): " + " · ".join(
+                    "%s → κωδικοί %s" % (H(g[0]["name"]), ", ".join(x["code"] for x in g)) for g in _dups)
+                    + ". Κράτα έναν και στους άλλους γράψε **ΟΧΙ** στο active (ή σβήσε τη γραμμή).")
             mdf = st.data_editor(T("members"), num_rows="dynamic", use_container_width=True, key="ed_members")
             if st.button("Αποθήκευση μελών"):
                 save_df("members", mdf)
