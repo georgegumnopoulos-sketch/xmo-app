@@ -165,15 +165,19 @@ def gcp_credentials():
 
 @st.cache_resource
 def get_store():
+    """Επιστρέφει (αποθήκευση, μήνυμα σφάλματος σύνδεσης)."""
     if secret("SHEET_ID") and (secret("GCP_JSON") or secret("gcp_service_account")):
         try:
-            return SheetStore()
+            s_ = SheetStore()
+            s_.ws("members")            # δοκιμή ότι έχει πρόσβαση
+            return s_, ""
         except Exception as e:  # noqa
-            st.error("Δεν συνδέθηκε το Google Sheet: %s" % e)
-    return LocalStore()
+            return LocalStore(), "%s: %s" % (type(e).__name__, e)
+    return LocalStore(), ""
 
 
-STORE = get_store()
+
+STORE, STORE_ERR = get_store()
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -628,7 +632,7 @@ def seed_once():
 
 
 seed_once()
-if isinstance(STORE, LocalStore) and is_admin():
+if (STORE.name == LocalStore.name) and is_admin():
     st.warning("Τα δεδομένα αποθηκεύονται σε τοπικό αρχείο. Στο Streamlit Cloud σβήνονται σε κάθε επανεκκίνηση - "
                "σύνδεσε Google Sheet (δες ΟΔΗΓΙΕΣ).")
 
@@ -980,6 +984,30 @@ with tabs[9]:
             st.session_state["admin"] = False
             st.rerun()
         st.caption("Αποθήκευση σε: %s" % STORE.name)
+        if (STORE.name == LocalStore.name):
+            with st.expander("⚠️ Γιατί δεν συνδέθηκε το Google Sheet; (έλεγχος)", expanded=True):
+                def _ok(v):
+                    return "✅ βρέθηκε" if v else "❌ δεν βρέθηκε"
+                gj = secret("GCP_JSON")
+                st.markdown("- **SHEET_ID** στα Secrets: %s\n- **GCP_JSON** στα Secrets: %s\n- **[gcp_service_account]**: %s" % (
+                    _ok(secret("SHEET_ID")), _ok(gj), _ok(secret("gcp_service_account"))))
+                if gj:
+                    try:
+                        cj = json.loads(str(gj).strip())
+                        st.markdown("- Το JSON διαβάζεται: ✅  \n- Email για κοινοποίηση του Sheet (ως **Συντάκτης**):")
+                        st.code(cj.get("client_email", "(λείπει το client_email)"), language=None)
+                    except Exception as ex:
+                        st.markdown("- Το JSON **δεν** διαβάζεται: ❌ `%s`  \n  (έλεγξε ότι επικόλλησες ολόκληρο το αρχείο, από το `{` ως το `}`, ανάμεσα σε `'''`)" % ex)
+                if STORE_ERR:
+                    st.error("Μήνυμα σύνδεσης: " + STORE_ERR[:400])
+                    if "PermissionError" in STORE_ERR or "403" in STORE_ERR:
+                        st.info("Το Sheet δεν έχει κοινοποιηθεί στο email παραπάνω, ή δεν ενεργοποιήθηκε το Google Sheets API.")
+                    if "SpreadsheetNotFound" in STORE_ERR or "404" in STORE_ERR:
+                        st.info("Λάθος SHEET_ID, ή το Sheet δεν έχει κοινοποιηθεί στο email παραπάνω.")
+                if st.button("🔄 Δοκίμασε ξανά τη σύνδεση"):
+                    get_store.clear()
+                    _read_cached.clear()
+                    st.rerun()
 
         sec = st.radio("Τι θέλεις να κάνεις;", ["Νέα δράση", "Νέα ανακοίνωση", "Ποιοι έρχονται", "Παρουσίες",
                                                 "Ιδέες", "Ψηφοφορίες / Quiz", "Λόγος & γιορτές", "Μέλη & κωδικοί",
