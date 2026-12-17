@@ -156,15 +156,31 @@ class SheetStore:
         gc = gspread.service_account_from_dict(gcp_credentials())
         self.sh = gc.open_by_key(sheet_id())
         self._ws = {}
+        try:  # μία κλήση για όλες τις σελίδες, αντί για μία ανά πίνακα (λιγότερα αιτήματα στο Google)
+            for w in _retry(self.sh.worksheets):
+                self._ws[w.title] = w
+        except Exception:  # noqa
+            pass
 
     def ws(self, table):
         if table not in self._ws:
             import gspread
-            try:
-                w = self.sh.worksheet(table)
-            except gspread.WorksheetNotFound:
-                w = _retry(self.sh.add_worksheet, title=table, rows=200, cols=len(TABLES[table]))
-                _retry(w.update, [TABLES[table]], "A1")
+            w = None
+            for i in range(4):
+                try:
+                    w = self.sh.worksheet(table)
+                    break
+                except gspread.WorksheetNotFound:
+                    try:
+                        w = self.sh.add_worksheet(title=table, rows=200, cols=max(26, len(TABLES[table])))
+                        _retry(w.update, [TABLES[table]], "A1")
+                        break
+                    except Exception:  # noqa – π.χ. το δημιούργησε ταυτόχρονα άλλος χρήστης ή όριο Google
+                        time.sleep(1.5 * (i + 1))
+                except Exception:  # noqa
+                    time.sleep(1.5 * (i + 1))
+            if w is None:
+                raise RuntimeError("Δεν μπόρεσα να ανοίξω/φτιάξω τη σελίδα «%s» στο Google Sheet" % table)
             self._ws[table] = w
         return self._ws[table]
 
@@ -928,7 +944,10 @@ def seed_mission_once():
     return True
 
 
-seed_mission_once()
+try:
+    seed_mission_once()
+except Exception:  # noqa – αν το Google αργεί, θα ξαναδοκιμάσει στην επόμενη φόρτωση
+    seed_mission_once.clear() if hasattr(seed_mission_once, "clear") else None
 
 
 def mission():
@@ -1261,7 +1280,10 @@ tabs = st.tabs(["🏠 Αρχική", "📅 Ημερολόγιο", "🎮 Live", "
 
 # ----------------------------------------------------------------- 🏠 Αρχική
 with T_HOME:
-    mission_card()
+    try:
+        mission_card()
+    except Exception:  # noqa – η αποστολή δεν πρέπει ποτέ να «ρίχνει» την Αρχική
+        st.info("🎯 Η αποστολή φορτώνει… ανανέωσε σε λίγο.")
     # 📍 check-in με τον κωδικό της οθόνης
     if member():
         _ci = T("checkin")
